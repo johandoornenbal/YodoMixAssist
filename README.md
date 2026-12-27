@@ -1,0 +1,66 @@
+# YodoMixAssist 0.1
+
+A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the master FX chain. It displays the passing signal and lets you preview and apply track fader and pan changes using Codex with ChatGPT sign-in.
+
+![Editor with a simulated two-track preview](YodoMixAssist.png)
+
+## Install on your Mac
+
+1. Open REAPER once so it creates its configuration folders, then quit it. Use a standard REAPER installation and a native Apple Silicon Terminal. Install [Homebrew](https://brew.sh) if needed. If Xcode Command Line Tools are missing, run `xcode-select --install` and finish the installer.
+2. Unzip the source download. In Terminal type `cd ` with a space, drag the extracted YodoMixAssist folder into Terminal and press Return. You should see CMakeLists.txt when you run `ls`.
+3. Install missing tools. Skip the Codex installation if you already have a recent Codex CLI.
+
+```bash
+brew install cmake uv
+brew install --cask codex
+codex login
+codex login status
+```
+
+Choose **Sign in with ChatGPT** and use your existing eligible account. Verify that the status mentions ChatGPT. An API-key login is rejected. This is a separate local login with your account's Codex usage limits. It does not import this conversation.
+
+4. With REAPER closed, run both installers from the project directory.
+
+```bash
+bash scripts/build-sign-install-mac.sh
+bash scripts/setup-assistant-mac.sh
+```
+
+The first script fetches JUCE 8.0.12, builds and tests the arm64 VST3, ad-hoc signs it, verifies the signature and installs it at `~/Library/Audio/Plug-Ins/VST3/YodoMixAssist.vst3`. The first build can take several minutes. As with AirConsoleR, you can pass `-DJUCE_PATH=/absolute/path/to/JUCE` or set YODOMIXASSIST_BUILD_DIR and YODOMIXASSIST_INSTALL_DIR. With a prebuilt extracted GitHub Actions bundle, replace the first command with `bash scripts/build-sign-install-mac.sh --install-only "/path/to/YodoMixAssist.vst3"`. You still need the companion setup script and companion folder.
+
+The second script creates a private Python 3.12 environment under `~/Library/Application Support/YodoMixAssist`, installs TwelveTake REAPER MCP 1.17.1 and its REAPER bridge and analyzer, and enables the bridge at startup through a marked block in REAPER's Scripts/__startup.lua. Back up any existing custom startup script first. The bridge is a local automation interface shared with other local clients. Only use trusted scripts and MCP clients.
+
+## First session
+
+1. Launch REAPER. Make a **test project** with two tracks named **Lead Vocal** and **Guitar L**, initially at 0 dB and centred. Save it. Keep this project active and transport stopped. Use normal stereo balance and disable automation writes.
+2. From the same Terminal directory, run the read-only connection check.
+
+```bash
+bash scripts/setup-assistant-mac.sh --check
+```
+
+Expect a ChatGPT login status and a JSON response with both track names. No mixer changes or AI request are made by this check.
+3. In the master track FX window, add **VST3: YodoMixAssist (Doornenbal Audio)**. Rescan VSTs in REAPER preferences if missing. Click **Scan tracks** and confirm the project and track list.
+4. Type **Lower Lead Vocal by 1.5 dB and pan Guitar L 30% left.** Click **Preview with Codex**. Review all values in the scrollable preview. Expect Lead Vocal at −1.50 dB and Guitar L at 30% L. If the result is wrong, click **Clear** or revise the request.
+5. Click **Apply changes** once. Leave the project and plug-in window open until the result appears. Confirm both changes in REAPER, then play the session. Use REAPER's undo history for individual edits. Clear only discards a preview.
+
+## How this version works
+
+- Audio passes through unchanged. The two master needles display sample peaks in dBFS. The AI has no audio input. It cannot hear masking, measure loudness or choose an EQ curve by ear.
+- Scan reads the active REAPER project locally through TwelveTake MCP over stdio. Preview sends Codex the instruction, track names, indices, fader and pan values, mute and solo status. Avoid confidential names or prompts. No audio files, project paths or audio buffers are included in the prompt.
+- Each preview is independent. Codex returns structured recommendations. The local companion handles mixer calls. It accepts at most eight edits, only track volume (−60 to +6 dB, maximum 6 dB per move) and pan. Master edits, FX, automation and routing are outside this first version.
+- Apply checks the active project name, track IDs, order and mixer state, then checks transport and each target and reads back the result. Edits are sequential. If one fails, earlier changes may remain. Stop and inspect REAPER's undo history before trying again. Do not switch tabs, reorder tracks or start playback during Apply.
+- One helper request runs at a time. Closing the window does not cancel a running request. Request files are normally deleted after the reply. A crash or early close can leave JSON data in the companion directory.
+
+## Troubleshooting
+
+- **Bridge timeout** — Restart REAPER. In Actions, look for reaper_mcp_bridge.lua. If the bridge is not running, load it from REAPER's Scripts folder and run it once. Do not start a second copy. Check that the project contains tracks.
+- **Codex failed** — Verify `codex login status`, account limits and connectivity. Update with `brew upgrade --cask codex` if installed via Homebrew, then rerun the companion installer with REAPER closed.
+- **Session changed** — Stop playback, scan and preview again. Avoid tracks with active volume or pan automation.
+- **Remove** — Quit REAPER. Run `"$HOME/Library/Application Support/YodoMixAssist/venv/bin/twelvetake-reaper-mcp" --remove-autostart` if no other projects need the bridge. Move the VST3 and companion directory to Trash. The shared TwelveTake Lua script and JSFX remain installed.
+
+## Verification and dependencies
+
+The Linux VST3 build and CTest check bit-identical stereo float and double audio and editor creation. Run `"$HOME/Library/Application Support/YodoMixAssist/venv/bin/python" tests/test_session.py -v` from the source directory to exercise the real MCP server with simulated REAPER and Codex. The screenshot uses a test signal and simulated responses. Live Mac, REAPER and ChatGPT sign-in validation are pending.
+
+The meter and installation workflow follow Doornenbal Audio's AirEq and AirConsoleR. [JUCE licensing](https://juce.com/legal/juce-8-licence/), [TwelveTake REAPER MCP](https://github.com/TwelveTake-Studios/reaper-mcp), [Codex CLI](https://github.com/openai/codex) and [Codex account eligibility](https://help.openai.com/en/articles/11369540-codex-in-chatgpt) apply separately.

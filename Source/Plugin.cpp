@@ -1,0 +1,185 @@
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "OutputMeter.h"
+
+using namespace juce;
+namespace {
+const Colour cream(0xfff4eddb), ink(0xff19221e), gold(0xffd7ac61), sage(0xffb5c6b7);
+
+class MixProcessor final : public AudioProcessor {
+public:
+    MixProcessor() : AudioProcessor(BusesProperties().withInput("In", AudioChannelSet::stereo(), true)
+                                                    .withOutput("Out", AudioChannelSet::stereo(), true)) {}
+    std::atomic<float> peaks[2] {{0.f},{0.f}};
+    void prepareToPlay(double,int) override { peaks[0]=0; peaks[1]=0; }
+    void releaseResources() override {}
+    bool isBusesLayoutSupported(const BusesLayout& l) const override {
+        return l.getMainInputChannelSet()==AudioChannelSet::stereo()
+            && l.getMainOutputChannelSet()==AudioChannelSet::stereo();
+    }
+    template<typename T> void meter(const AudioBuffer<T>& b) {
+        if (b.getNumSamples()==0) return;
+        for(int c=0;c<jmin(2,b.getNumChannels());++c) {
+            float v=static_cast<float>(b.getMagnitude(c,0,b.getNumSamples()));
+            auto old=peaks[c].load(std::memory_order_relaxed);
+            while(old<v && !peaks[c].compare_exchange_weak(old,v,std::memory_order_relaxed)) {}
+        }
+    }
+    void processBlock(AudioBuffer<float>& b,MidiBuffer&) override { meter(b); }
+    void processBlock(AudioBuffer<double>& b,MidiBuffer&) override { meter(b); }
+    bool supportsDoublePrecisionProcessing() const override { return true; }
+    const String getName() const override { return "YodoMixAssist"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const String getProgramName(int) override { return {}; }
+    void changeProgramName(int,const String&) override {}
+    void getStateInformation(MemoryBlock& b) override { b.reset(); }
+    void setStateInformation(const void*,int) override {}
+    bool hasEditor() const override { return true; }
+    AudioProcessorEditor* createEditor() override;
+};
+
+class MixEditor final : public AudioProcessorEditor, private Timer {
+    MixProcessor& mix;
+    OutputMeter left{"LEFT"}, right{"RIGHT"};
+    TextEditor prompt, report;
+    TextButton scan{"Scan tracks"}, preview{"Preview with Codex"}, apply{"Apply changes"}, clear{"Clear"};
+    ChildProcess helper;
+    File folder=File::getSpecialLocation(File::userHomeDirectory)
+                    .getChildFile("Library/Application Support/YodoMixAssist");
+    File exchange;
+    var plan;
+    String status="READY";
+    float levels[2]{};
+    bool busy=false;
+public:
+    explicit MixEditor(MixProcessor& p) : AudioProcessorEditor(p),mix(p) {
+        setSize(954,610);
+        for (auto* editor : {&prompt,&report}) {
+            addAndMakeVisible(editor);
+            editor->setMultiLine(true,true);
+            editor->setFont(FontOptions(17.f));
+            editor->setIndents(14,12);
+            editor->setColour(TextEditor::backgroundColourId,ink);
+            editor->setColour(TextEditor::outlineColourId,cream.withAlpha(.15f));
+            editor->setColour(TextEditor::focusedOutlineColourId,gold);
+            editor->setColour(TextEditor::textColourId,cream);
+            editor->setColour(TextEditor::highlightColourId,gold.withAlpha(.4f));
+        }
+        report.setReadOnly(true);
+        prompt.setInputRestrictions(1200);
+        prompt.setReturnKeyStartsNewLine(true);
+        prompt.setTextToShowWhenEmpty("Try: Lower the lead vocal by 1.5 dB and pan Guitar L 30% left.",sage);
+        prompt.setBounds(30,124,602,86);
+        report.setBounds(30,312,602,191);
+        for(auto* b : {&scan,&preview,&apply,&clear}) {
+            addAndMakeVisible(b);
+            bool primary=b==&preview || b==&apply;
+            b->setColour(TextButton::buttonColourId,primary?gold:Colour(0xff404e45));
+            b->setColour(TextButton::textColourOffId,primary?ink:cream);
+        }
+        scan.setBounds(30,223,135,36);
+        preview.setBounds(176,223,185,36);
+        clear.setBounds(30,517,100,36);
+        apply.setBounds(466,517,166,36);
+        addAndMakeVisible(left); addAndMakeVisible(right);
+        left.setBounds(677,124,248,190);
+        right.setBounds(677,329,248,190);
+        scan.onClick=[this]{ send("scan"); };
+        preview.onClick=[this]{ send("preview"); };
+        apply.onClick=[this]{ if(plan.isObject()) send("apply"); };
+        clear.onClick=[this]{ prompt.clear(); reset(); };
+        prompt.onTextChange=[this]{
+            if(plan.isObject()) reset();
+            preview.setEnabled(!busy && prompt.getText().trim().isNotEmpty());
+        };
+        reset();
+        startTimerHz(24);
+    }
+    ~MixEditor() override {
+        stopTimer();
+        if(!busy && exchange!=File()) exchange.deleteFile();
+    }
+    void reset() {
+        plan=var();
+        show("READY","Open a REAPER project and scan its tracks.\n\nEnter a mix instruction above to preview volume and pan edits. Stop playback before applying changes.");
+    }
+    void show(String label,String text) {
+        status=label;
+        report.setText(text,false);
+        report.setCaretPosition(0);
+        prompt.setReadOnly(busy);
+        scan.setEnabled(!busy);
+        clear.setEnabled(!busy);
+        preview.setEnabled(!busy && prompt.getText().trim().isNotEmpty());
+        apply.setEnabled(!busy && plan.isObject());
+        repaint();
+    }
+    void send(const String& action) {
+        if(busy) return;
+        auto python=folder.getChildFile("venv/bin/python");
+        auto script=folder.getChildFile("assist.py");
+        if(!python.existsAsFile() || !script.existsAsFile()) {
+            show("SETUP","Run scripts/setup-assistant-mac.sh from the YodoMixAssist project, then restart REAPER.");
+            return;
+        }
+        var request(new DynamicObject());
+        auto* obj=request.getDynamicObject();
+        obj->setProperty("action",action);
+        if(action=="preview") obj->setProperty("prompt",prompt.getText().trim());
+        if(action=="apply") obj->setProperty("plan",plan);
+        plan=var();
+        exchange=folder.getChildFile(Uuid().toString()+".json");
+        if(!exchange.replaceWithText(JSON::toString(request,true,16))
+           || !helper.start(StringArray{python.getFullPathName(),script.getFullPathName(),exchange.getFullPathName()},0)) {
+            exchange.deleteFile();
+            show("SETUP","Could not start the companion. Rerun scripts/setup-assistant-mac.sh.");
+            return;
+        }
+        busy=true;
+        show("WORKING",action=="preview"?"Reading mixer settings and asking Codex for a preview...":
+             action=="apply"?"Checking the session and applying edits...":"Reading REAPER tracks locally...");
+    }
+    void timerCallback() override {
+        for(int c=0;c<2;++c) {
+            levels[c]=jmax(mix.peaks[c].exchange(0.f),levels[c]*.91f);
+            (c==0?left:right).setPeak(levels[c]);
+        }
+        if(!busy || helper.isRunning()) return;
+        busy=false;
+        auto answer=JSON::parse(exchange.loadFileAsString());
+        exchange.deleteFile();
+        plan=answer.hasProperty("text") ? answer.getProperty("plan",var()) : var();
+        if(answer.hasProperty("text"))
+            show(plan.isObject()?"REVIEW":"READY",answer["text"].toString());
+        else
+            show("CHECK SETUP",answer.getProperty("error","Companion failed. Run the Terminal connection test.").toString());
+    }
+    void paint(Graphics& g) override {
+        g.setGradientFill(ColourGradient(Colour(0xff343d36),0,65,ink,0,610,false));
+        g.fillAll();
+        g.setColour(cream); g.fillRect(0,0,954,68);
+        auto label=[&](String s,int x,int y,int w,float size,Colour colour,int align=Justification::centredLeft) {
+            g.setColour(colour); g.setFont(FontOptions(size,Font::bold));
+            g.drawText(s,x,y,w,26,align);
+        };
+        label("YodoMixAssist",28,20,250,31,ink);
+        label("DOORNENBAL   /   AUDIO",279,22,230,13,ink);
+        label("REAPER    /    CODEX",685,21,238,15,ink,Justification::centredRight);
+        g.setColour(cream.withAlpha(.15f)); g.fillRect(654,93,1,461);
+        label("MIX INSTRUCTION",30,89,240,15,gold);
+        label("VOLUME   /   PAN",401,89,231,13,sage,Justification::centredRight);
+        label("SESSION   /   PREVIEW",30,277,260,15,gold);
+        label(status,390,277,242,14,sage,Justification::centredRight);
+        label("MASTER   /   STEREO",677,89,248,15,gold,Justification::centred);
+        label("SAMPLE PEAK     /     dBFS",676,525,250,13,sage,Justification::centred);
+        label("Scan stays local. Preview sends your prompt, track names and mixer settings to Codex. Audio stays local.",30,570,900,14,sage);
+    }
+};
+AudioProcessorEditor* MixProcessor::createEditor() { return new MixEditor(*this); }
+}
+AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MixProcessor(); }

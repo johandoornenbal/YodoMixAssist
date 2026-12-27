@@ -1,0 +1,10 @@
+{
+  "type":"object","additionalProperties":false,"required":["summary","edits"],
+  "properties":{
+    "summary":{"type":"string"},
+    "edits":{"type":"array","items":{
+      "type":"object","additionalProperties":false,"required":["index","field","value"],
+      "properties":{"index":{"type":"integer"},"field":{"type":"string","enum":["volume_db","pan"]},"value":{"type":"number"}}
+    }}
+  }
+}
