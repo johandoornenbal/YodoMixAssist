@@ -89,6 +89,8 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
             guitar=dict(track,index=1,name="Guitar L",guid="B")
             plugin="VST3: Michelangelo (Test)"
             knob=dict(index=0,name="Saturation",display="50%",normalized=.5,toggle=False)
+            master=dict(track,index=-1,guid="MASTER",name="Master",fx_names=["YodoMixAssist"])
+            master_passes=[]
             fx_writes=[]
             measures = []
             writes = []
@@ -107,7 +109,7 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                         result={"ok":True,"id":data["id"]}
                         if f=="GetBridgeVersion": result.update(version="1.17.1")
                         elif f=="GetAllTracksInfo": result.update(tracks=[track,guitar])
-                        elif f=="GetTrackInfo": result.update(info=[track,guitar][args[0]])
+                        elif f=="GetTrackInfo": result.update(info=master if args[0]==-1 else [track,guitar][args[0]])
                         elif f=="GetTrackFXList":
                             result.update(fx=[dict(name=plugin,index=0,enabled=True,offline=False)])
                         elif f=="GetFXParams":
@@ -120,6 +122,12 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                             result.update(ret=True)
                         elif f=="GetSelectedTracks":
                             result.update(tracks=[])
+                        elif f in ("MeasureLoudness","MeasureSpectrum"):
+                            master_passes.append((f,args[0]))
+                            if f=="MeasureLoudness":
+                                result.update(integrated_lufs=-15+knob["normalized"],true_peak_dbtp=-2)
+                            else:
+                                result.update(bands=[dict(hz=125*2**j,dbfs=-23-j*j*.45+knob["normalized"]*j) for j in range(7)])
                         elif f=="MeasureTracks":
                             measures.append(args)
                             result.update(tracks=[dict(track_index=i,integrated_lufs=(-14 if i==0 else -22)+t["volume_db"],
@@ -138,7 +146,7 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 path=root / "input.json"
                 path.write_text(json.dumps(request))
                 proc=subprocess.run([sys.executable,str(root/"assist.py"),str(path)], timeout=25,
-                                    env=dict(os.environ,REAPER_BRIDGE_DIR=tmp), capture_output=True,text=True)
+                                    env=dict(os.environ,HOME=tmp,REAPER_BRIDGE_DIR=tmp), capture_output=True,text=True)
                 result=json.loads(path.read_text())
                 self.assertTrue("text" in result or "error" in result, proc.stderr)
                 return result
@@ -212,6 +220,29 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 guitar["fx_names"]=[plugin]
                 self.assertIn("select its track",run(**request)["error"])
                 self.assertEqual(len(fx_writes),1)
+                master["fx_names"]=[plugin,"YodoMixAssist"]
+                track["fx_names"]=[]
+                guitar["fx_names"]=["YodoPrinceton"]
+                prompt="Learn the Michelangelo plugin on this track. Document your learned lessons in REAPER Media."
+                response=run(action="preview",prompt=prompt)
+                self.assertIn("Master FX 1",response.get("text",""),response)
+                lessons=root/"Documents"/"REAPER Media"/"YodoMixAssist Lessons.txt"
+                self.assertIn("Saturation",lessons.read_text())
+                self.assertIn("Baseline",lessons.read_text())
+                self.assertEqual(len(fx_writes),1)
+                master["volume_db"]=-2
+                self.assertIn("changed",run(action="apply",plan=response["plan"])["error"])
+                master["volume_db"]=0
+                result=run(action="apply",plan=response["plan"])
+                self.assertIn("Lessons saved",result.get("text",""),result)
+                self.assertEqual(fx_writes[-1],[-1,0,0,.52])
+                self.assertEqual(master_passes,[("MeasureLoudness",-1),("MeasureSpectrum",-1)]*2)
+                self.assertIn("Measured change",lessons.read_text())
+                self.assertIn("51.000% to 52.000%",lessons.read_text())
+                track["fx_names"]=[plugin]
+                response=run(action="preview",prompt="Learn Michelangelo on the master track, first plugin")
+                self.assertEqual(response["plan"]["fx"]["track_index"],-1)
+                self.assertEqual(len(fx_writes),2)
             finally:
                 stop.set()
                 thread.join()

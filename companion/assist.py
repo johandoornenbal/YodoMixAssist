@@ -30,6 +30,8 @@ def display(field, value):
 
 
 def describe(track):
+    if track["index"] == -1:
+        return "Master"
     name = " ".join(track["name"].split()) or "(unnamed)"
     return f"{track['index']+1:02}   {name}"
 
@@ -111,15 +113,23 @@ async def snapshot(call):
         tracks.append({k: t[k] for k in ("index", "guid", "name", "volume_db", "pan", "muted", "soloed")})
         tracks[-1]["fx_names"] = t.get("fx_names") or []
         tracks[-1]["is_folder"] = bool(t.get("is_folder"))
-    return {"project": name, "tracks": tracks}
+    # GetAllTracksInfo omits the master. Keep it separate so numbered
+    # tracks, balance suggestions and all mixer setters stay zero-based.
+    master = (await call("get_track", track_index=-1))["info"]
+    master = dict(index=-1, name="Master", fx_names=master.get("fx_names") or [],
+                  **{k: master[k] for k in ("guid", "volume_db", "pan", "muted")})
+    return {"project": name, "tracks": tracks, "master": master}
 
 
 def same_session(current, previous):
     # JUCE serializes floating point values through JSON between preview and apply.
     if current["project"] != previous["project"] or len(current["tracks"]) != len(previous["tracks"]):
         return False
+    if "master" not in previous:
+        return False
     return all(all(math.isclose(v, b[k], abs_tol=1e-7) if k in FIELDS else v == b[k]
-                   for k, v in a.items()) for a, b in zip(current["tracks"], previous["tracks"]))
+                   for k, v in a.items()) for a, b in zip([current["master"], *current["tracks"]],
+                                                          [previous["master"], *previous["tracks"]]))
 
 
 def numeric(value):
@@ -142,6 +152,27 @@ async def measure(call, state):
     require(len(rows) == count and sorted(r["track_index"] for r in rows) == list(range(count)),
             "Incomplete track measurements. Check the bridge and retry.")
     return sorted(rows, key=lambda r: r["track_index"]), result.get("note") or ""
+
+
+async def measure_fx(call, state, index):
+    if index != -1:
+        rows, note = await measure(call, state)
+        return rows[index], note
+    # The bulk track analyzer excludes the master. Both dedicated tools
+    # render the master bus, including processing downstream of the FX.
+    row = {}
+    notes = []
+    for tool in ("measure_loudness", "measure_spectrum"):
+        require((await call("get_play_state"))["ret"] == 0, "Stop REAPER before master analysis.")
+        part = await call(tool, track_index=-1)
+        require(not part.get("missing_files"), "Relink missing media before master analysis.")
+        require(not part.get("silent"), "Master output is silent. Check routing and mute.")
+        require(same_session(state, await snapshot(call)), "Session changed during master analysis.")
+        if part.get("note"):
+            notes.append(part["note"])
+        row.update(part)
+    row.pop("note", None)
+    return row, " ".join(dict.fromkeys(notes))
 
 
 def report_measurements(tracks, rows, note):
@@ -203,6 +234,7 @@ async def handle(request, call, planner=propose):
         rows = [f"{describe(t)}     {display('volume_db', t['volume_db'])}     {display('pan', t['pan'])}"
                 + ("   MUTE" if t["muted"] else "") + ("   SOLO" if t["soloed"] else "")
                 for t in tracks]
+        rows.insert(0, "Master FX   /   " + (" → ".join(state["master"]["fx_names"]) or "none"))
         return dict(text=heading+"\n\n"+"\n".join(rows))
     if action == "analyse":
         rows, note = await measure(call, state)
@@ -211,17 +243,22 @@ async def handle(request, call, planner=propose):
     if action == "preview":
         prompt = request["prompt"].strip()
         require(prompt, "Enter a mix instruction first.")
-        plugin = await fx.discover(prompt, tracks, call)
+        plugin = await fx.discover(prompt, tracks, state["master"], call)
         if plugin:
-            rows, note = await measure(call,state)
-            await fx.confirm(call,plugin)
             i = plugin["track_index"]
-            baseline = fx.metrics(rows[i])
+            track = state["master"] if i == -1 else tracks[i]
+            row, note = await measure_fx(call,state,i)
+            await fx.confirm(call,plugin)
+            baseline = fx.metrics(row)
             context = fx.context(plugin,baseline)
-            context["track"] = describe(tracks[i])
+            context["track"] = describe(track)
             plan = planner(prompt,tracks,plugin=context)
             response = fx.review(state,plugin,baseline,plan,heading,context["observations"])
-            response["text"] += "\n\n"+report_measurements([tracks[i]],[rows[i]],note)
+            if re.search(r"\b(?:document|lessons|write down|save notes|log results)\b",prompt,re.I):
+                response["text"] += fx.document(plugin,baseline,context["observations"])
+                if "plan" in response:
+                    response["plan"]["document"] = True
+            response["text"] += "\n\n"+report_measurements([track],[row],note)
             return response
         general = re.fullmatch(r"(?:can you |could you |would you )?(?:please )?(?:re)?balance (?:the |my |these |both |all |all the )?tracks[?.! ]*",
                                prompt, re.I)
@@ -267,8 +304,8 @@ async def handle(request, call, planner=propose):
             require(same_session(state, await snapshot(call)), "Session changed. Preview again.")
 
         async def remeasure(index):
-            rows,_ = await measure(call,state)
-            return rows[index]
+            row,_ = await measure_fx(call,state,index)
+            return row
 
         return await fx.apply(plan,call,remeasure,verify_session,heading)
     edits = validate(plan["edits"], tracks)
@@ -290,7 +327,7 @@ async def handle(request, call, planner=propose):
     text = f"{heading}\n\nApplied and verified {completed} changes.\nUse REAPER Undo for each change."
     if plan.get("baseline"):
         try:
-            expected = {"project":state["project"], "tracks":[dict(t) for t in tracks]}
+            expected = {**state, "tracks":[dict(t) for t in tracks]}
             for e in edits:
                 expected["tracks"][e["index"]][e["field"]] = e["value"]
             after_state = await snapshot(call)
@@ -310,7 +347,7 @@ async def main(request):
         await session.initialize()
 
         async def call(tool, **args):
-            response = await asyncio.wait_for(session.call_tool(tool, args), 615 if tool=="measure_tracks" else 20)
+            response = await asyncio.wait_for(session.call_tool(tool, args), 615 if tool in ("measure_tracks","measure_loudness","measure_spectrum") else 20)
             require(not response.isError, "MCP failed on "+tool+". Check the REAPER bridge.")
             data = response.structuredContent or json.loads(response.content[0].text)
             require(data.get("ok"), str(data.get("error", "REAPER bridge did not respond."))[:300])
@@ -325,7 +362,7 @@ if __name__ == "__main__":
         with (HOME / "request.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             request = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv)>1 else {"action":"scan"}
-            result = asyncio.run(asyncio.wait_for(main(request), 1000))
+            result = asyncio.run(asyncio.wait_for(main(request), 1450))
     except Exception as error:
         while isinstance(error, BaseExceptionGroup):
             error = error.exceptions[0]

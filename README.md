@@ -4,7 +4,7 @@ A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the mast
 
 ![Editor with a simulated two-track preview](YodoMixAssist.png)
 
-## Learn a track plugin
+## Learn a track or master plugin
 
 Already using 0.2? This is a companion-only update. Quit REAPER and run these commands from your checkout. The installed VST3 can stay in place.
 
@@ -13,11 +13,15 @@ git pull --ff-only
 bash scripts/setup-assistant-mac.sh
 ```
 
-1. Open a saved project, stop transport, clear solos and disable automation writes. Insert the plugin on an audible track. For a full mix use a track or folder carrying the mix. Master FX and take FX are outside this workflow.
-2. Try **Learn Michelangelo on track 1. Improve the EQ and consider subtle saturation. Aim for 90% on the pink meter.** Use the name shown in REAPER. If several tracks have that plugin, specify a track number or select one track. Give repeated instances on a single track distinct names.
+1. Open a saved project, stop transport, clear solos and disable automation writes. Insert the plugin on an audible track. For a full mix use the normal master FX chain. Scan tracks lists the master chain first. Take FX and monitoring FX are excluded.
+2. Try **Learn Michelangelo on the master track, first plugin. Document the lessons. Improve the EQ and consider subtle saturation. Aim for 90% on the pink meter.** Use the name shown in REAPER. If several tracks have that plugin, specify a track number or select one track. Give repeated instances on a single track distinct names.
 3. Preview reads the FX controls and runs a local spectrum and loudness analysis. Codex can propose one continuous control move of up to 3% of full travel. Review the track, plugin, control, current display and normalized target. A percentage of travel is different from dB. Small moves can still sound dramatic. No changes are made during preview.
 4. **Apply changes** verifies the session, slot, plugin name, parameter layout and values, then writes one control and checks the result. Keep the project stopped and unchanged during both passes. If measurement fails after the write, the edit may remain. Use REAPER Undo to revert.
 5. Preview again to use the previous response. Learning means reusing measured changes in octave levels, loudness and peaks for the same plugin name and control layout. It does not train a model or isolate the plugin from downstream processing. Different settings, source material and automation can change the result. Listen and compare at matched levels.
+
+**Master FX** use two dry runs per measurement, one for loudness and one for spectrum. REAPER may mark the project modified during analysis. A unique master match works with “this track” even if a numbered track is selected. If the same plugin is on multiple buses, specify “on the master” or “on track 2”. To distinguish repeated instances use “FX 1” or “FX 2” with the name.
+
+**Lesson log** — Include “document the lessons” in your request to append a dated entry to `~/Documents/REAPER Media/YodoMixAssist Lessons.txt`. Preview records the baseline, exposed controls and previous observations for the same plugin layout. Applying that preview adds the verified control move, before/after LUFS, pink estimates and octave changes after successful measurement. Allow Documents access if macOS asks. This optional text file is separate from the local learning history. Delete it independently if needed.
 
 **Pink estimate** uses the weighting and warm target from [YodoPinkMeter](https://github.com/johandoornenbal/YodoPinkMeter/blob/main/Source/MeterDSP.h) with the bridge's coarser octave bands. It needs six usable bands. The actual playback AVG uses 30 bands and clears on stop. Check AVG during playback with the meter after the plugin. A 90% target is guidance, never a guaranteed result.
 
@@ -93,7 +97,7 @@ Expect a ChatGPT login status and a JSON response with both track names. No mixe
 
 - Audio passes through unchanged. The two master needles display sample peaks in dBFS. The companion analyses audio locally. Codex receives numerical measurements for measured previews and cannot listen to your mix.
 - Scan reads the active REAPER project locally through TwelveTake MCP over stdio. Preview sends Codex the instruction, track names, indices, fader and pan values, mute and solo status, plus available measurements for measured previews. Avoid confidential names or prompts. No audio files, project paths or audio buffers are included in the prompt.
-- Mixer previews accept up to eight track volume (−60 to +6 dB, maximum 6 dB per move) and pan edits. Named FX previews use a separate single-control plan and leave faders and pan alone. Master edits, automation and routing changes are excluded.
+- Mixer previews accept up to eight track volume (−60 to +6 dB, maximum 6 dB per move) and pan edits. Named FX previews use a separate single-control plan and leave faders and pan alone. Master fader and pan edits, automation and routing changes are excluded.
 - Apply checks the active project name, track IDs, order and mixer state, then checks transport and each target and reads back the result. Edits are sequential. If one fails, earlier changes may remain. Stop and inspect REAPER's undo history before trying again. Do not switch tabs, reorder tracks or start playback during Apply.
 - One helper request runs at a time. Closing the window does not cancel a running request. Request files are normally deleted after the reply. A crash or early close can leave JSON data in the companion directory.
 
