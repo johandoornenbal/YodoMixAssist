@@ -23,7 +23,15 @@ int main(int argc,char** argv) {
     if(!transparent<float>(*p) || !transparent<double>(*p)) return 1;
     std::unique_ptr<AudioProcessorEditor> ui(p->createEditor());
     if (!ui || p->getLatencySamples()!=0) return 2;
+    for(auto* c:ui->getChildren()) {
+        if(auto* edit=dynamic_cast<TextEditor*>(c); edit && !edit->isReadOnly()) {
+            edit->keyPressed(KeyPress(KeyPress::returnKey,ModifierKeys::shiftModifier,0));
+            if(edit->getText()!="\n") return 7;
+            edit->clear();
+        }
+    }
     if(argc>1) {
+        TextEditor* prompt=nullptr;
         TextButton* preview=nullptr;
         TextButton* apply=nullptr;
         for(auto* c:ui->getChildren()) {
@@ -32,11 +40,11 @@ int main(int argc,char** argv) {
                 if(btn->getButtonText()=="Apply changes") apply=btn;
             }
             if(auto* edit=dynamic_cast<TextEditor*>(c); edit && !edit->isReadOnly())
-                edit->setText("Lower Lead Vocal by 1.5 dB and pan Guitar L 30% left.");
+                { prompt=edit; edit->setText("Can you please balance the tracks?"); }
         }
         if(argc>2 && String(argv[2])=="--fixture") {
             if(!preview || !apply || apply->isEnabled()) return 4;
-            preview->onClick();
+            if(!prompt || !prompt->keyPressed(KeyPress(KeyPress::returnKey))) return 6;
             for(int n=0;n<200 && !apply->isEnabled();++n) {
                 Thread::sleep(50);
                 Timer::callPendingTimersSynchronously();

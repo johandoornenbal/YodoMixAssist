@@ -1,8 +1,32 @@
-# YodoMixAssist 0.1
+# YodoMixAssist 0.2
 
 A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the master FX chain. It displays the passing signal and lets you preview and apply track fader and pan changes using Codex with ChatGPT sign-in.
 
 ![Editor with a simulated two-track preview](YodoMixAssist.png)
+
+## Update from 0.1
+
+Quit REAPER. In the YodoMixAssist checkout run all three commands to update both the VST3 and the companion.
+
+```bash
+git pull --ff-only
+bash scripts/build-sign-install-mac.sh
+bash scripts/setup-assistant-mac.sh
+```
+
+Open REAPER, rescan if the **Analyse tracks** button is missing, and enable **Send all keyboard input to plug-in** in the FX list if REAPER takes your keystrokes.
+
+## Balance a session
+
+1. Save your project. Stop playback, clear solos and leave the project active. Use at least two unmuted tracks containing audio. Disable automation writes.
+2. Type **Can you please balance the tracks?** and press **Enter** or click **Preview with Codex**. Shift+Enter inserts a line. No separate scan is needed.
+3. REAPER measures post-FX, post-fader track outputs with a whole-project render dry run. Allow time for this to finish. TwelveTake temporarily creates analyzer tracks and sends, then removes them. Avoid editing, switching tabs or starting playback during analysis.
+4. Review the proposed values and scroll down for measurements. A plain balance request can produce a labelled local fallback if Codex proposes no edits. It trims louder non-folder tracks toward the median integrated LUFS by at most 3 dB, ignoring differences under 0.5 LU. This is a starting point for listening. Folder outputs include their children.
+5. Click **Apply changes** to commit the reviewed edits. Measured previews run another dry run after applying and show the actual integrated LUFS before and after each track. If the second measurement fails the fader changes remain applied. REAPER Undo reverses edits individually.
+
+**Analyse tracks** runs locally without Codex. The report includes integrated LUFS, RMS, sample and true peaks, octave-band levels, stereo correlation and left-minus-right balance (positive means louder left). Missing or undefined values show as n/a. If the analyzer is unavailable rerun the companion installer with REAPER closed. The next preview after analysis measures again for fresh data. **Scan tracks** skips measurements. Direct requests such as “Lower track 1 by 2 dB” can still use the quick preview without rendering. Balance, loudness, spectrum and stereo prompts trigger measurement automatically.
+
+**Apply changes** stays disabled for reports, advice, unchanged values and incomplete previews. Look for **REVIEW** and concrete targets before applying. If a track is silent, check the media, mute state and routing. A balance request needs usable LUFS readings.
 
 ## Install on your Mac
 
@@ -46,8 +70,8 @@ Expect a ChatGPT login status and a JSON response with both track names. No mixe
 
 ## How this version works
 
-- Audio passes through unchanged. The two master needles display sample peaks in dBFS. The AI has no audio input. It cannot hear masking, measure loudness or choose an EQ curve by ear.
-- Scan reads the active REAPER project locally through TwelveTake MCP over stdio. Preview sends Codex the instruction, track names, indices, fader and pan values, mute and solo status. Avoid confidential names or prompts. No audio files, project paths or audio buffers are included in the prompt.
+- Audio passes through unchanged. The two master needles display sample peaks in dBFS. The companion analyses audio locally. Codex receives numerical measurements for measured previews and cannot listen to your mix.
+- Scan reads the active REAPER project locally through TwelveTake MCP over stdio. Preview sends Codex the instruction, track names, indices, fader and pan values, mute and solo status, plus available measurements for measured previews. Avoid confidential names or prompts. No audio files, project paths or audio buffers are included in the prompt.
 - Each preview is independent. Codex returns structured recommendations. The local companion handles mixer calls. It accepts at most eight edits, only track volume (−60 to +6 dB, maximum 6 dB per move) and pan. Master edits, FX, automation and routing are outside this first version.
 - Apply checks the active project name, track IDs, order and mixer state, then checks transport and each target and reads back the result. Edits are sequential. If one fails, earlier changes may remain. Stop and inspect REAPER's undo history before trying again. Do not switch tabs, reorder tracks or start playback during Apply.
 - One helper request runs at a time. Closing the window does not cancel a running request. Request files are normally deleted after the reply. A crash or early close can leave JSON data in the companion directory.
@@ -64,6 +88,6 @@ If setup cannot find a tool, run `bash scripts/setup-assistant-mac.sh --doctor`.
 
 ## Verification and dependencies
 
-The Linux VST3 build and CTest check bit-identical stereo float and double audio and editor creation. Run `"$HOME/Library/Application Support/YodoMixAssist/venv/bin/python" tests/test_session.py -v` from the source directory to exercise the real MCP server with simulated REAPER and Codex. The screenshot uses a test signal and simulated responses. Live Mac, REAPER and ChatGPT sign-in validation are pending.
+The Linux VST3 build and CTest check bit-identical stereo float and double audio and editor creation. Run `"$HOME/Library/Application Support/YodoMixAssist/venv/bin/python" tests/test_session.py -v` from the source directory to exercise the real MCP server with simulated REAPER and Codex. The screenshot uses a test signal and simulated responses. The new measurement workflow still needs a live REAPER test on macOS.
 
 The meter and installation workflow follow Doornenbal Audio's AirEq and AirConsoleR. [JUCE licensing](https://juce.com/legal/juce-8-licence/), [TwelveTake REAPER MCP](https://github.com/TwelveTake-Studios/reaper-mcp), [Codex CLI](https://github.com/openai/codex) and [Codex account eligibility](https://help.openai.com/en/articles/11369540-codex-in-chatgpt) apply separately.

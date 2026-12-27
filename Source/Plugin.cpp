@@ -46,7 +46,20 @@ public:
 class MixEditor final : public AudioProcessorEditor, private Timer {
     MixProcessor& mix;
     OutputMeter left{"LEFT"}, right{"RIGHT"};
-    TextEditor prompt, report;
+    struct Instruction final : TextEditor {
+        bool keyPressed(const KeyPress& key) override {
+            if (key.getKeyCode()==KeyPress::returnKey) {
+                if (isReadOnly()) return true;
+                if (key.getModifiers().isShiftDown()) insertTextAtCaret("\n");
+                else if (onReturnKey) onReturnKey();
+                return true;
+            }
+            return TextEditor::keyPressed(key);
+        }
+    } prompt;
+    TextEditor report;
+    TextButton analyse{"Analyse tracks"};
+    bool includeAnalysis=false;
     TextButton scan{"Scan tracks"}, preview{"Preview with Codex"}, apply{"Apply changes"}, clear{"Clear"};
     ChildProcess helper;
     File folder=File::getSpecialLocation(File::userHomeDirectory)
@@ -59,7 +72,7 @@ class MixEditor final : public AudioProcessorEditor, private Timer {
 public:
     explicit MixEditor(MixProcessor& p) : AudioProcessorEditor(p),mix(p) {
         setSize(954,610);
-        for (auto* editor : {&prompt,&report}) {
+        for (auto* editor : {static_cast<TextEditor*>(&prompt),&report}) {
             addAndMakeVisible(editor);
             editor->setMultiLine(true,true);
             editor->setFont(FontOptions(17.f));
@@ -76,23 +89,26 @@ public:
         prompt.setTextToShowWhenEmpty("Try: Lower the lead vocal by 1.5 dB and pan Guitar L 30% left.",sage);
         prompt.setBounds(30,124,602,86);
         report.setBounds(30,312,602,191);
-        for(auto* b : {&scan,&preview,&apply,&clear}) {
+        for(auto* b : {&scan,&analyse,&preview,&apply,&clear}) {
             addAndMakeVisible(b);
             bool primary=b==&preview || b==&apply;
             b->setColour(TextButton::buttonColourId,primary?gold:Colour(0xff404e45));
             b->setColour(TextButton::textColourOffId,primary?ink:cream);
         }
         scan.setBounds(30,223,135,36);
-        preview.setBounds(176,223,185,36);
+        analyse.setBounds(176,223,152,36);
+        preview.setBounds(339,223,293,36);
         clear.setBounds(30,517,100,36);
         apply.setBounds(466,517,166,36);
         addAndMakeVisible(left); addAndMakeVisible(right);
         left.setBounds(677,124,248,190);
         right.setBounds(677,329,248,190);
-        scan.onClick=[this]{ send("scan"); };
+        scan.onClick=[this]{ includeAnalysis=false; send("scan"); };
+        analyse.onClick=[this]{ send("analyse"); };
+        prompt.onReturnKey=[this]{ if(prompt.getText().trim().isNotEmpty()) send("preview"); };
         preview.onClick=[this]{ send("preview"); };
         apply.onClick=[this]{ if(plan.isObject()) send("apply"); };
-        clear.onClick=[this]{ prompt.clear(); reset(); };
+        clear.onClick=[this]{ includeAnalysis=false; prompt.clear(); reset(); };
         prompt.onTextChange=[this]{
             if(plan.isObject()) reset();
             preview.setEnabled(!busy && prompt.getText().trim().isNotEmpty());
@@ -106,7 +122,7 @@ public:
     }
     void reset() {
         plan=var();
-        show("READY","Open a REAPER project and scan its tracks.\n\nEnter a mix instruction above to preview volume and pan edits. Stop playback before applying changes.");
+        show("READY","Stop REAPER and choose Analyse tracks for a local report.\n\nTry: Can you please balance the tracks?\nEnter previews changes. Shift + Enter adds a line. Apply is available after a preview proposes edits.");
     }
     void show(String label,String text) {
         status=label;
@@ -114,6 +130,7 @@ public:
         report.setCaretPosition(0);
         prompt.setReadOnly(busy);
         scan.setEnabled(!busy);
+        analyse.setEnabled(!busy);
         clear.setEnabled(!busy);
         preview.setEnabled(!busy && prompt.getText().trim().isNotEmpty());
         apply.setEnabled(!busy && plan.isObject());
@@ -131,6 +148,7 @@ public:
         auto* obj=request.getDynamicObject();
         obj->setProperty("action",action);
         if(action=="preview") obj->setProperty("prompt",prompt.getText().trim());
+        if(action=="preview" && includeAnalysis) obj->setProperty("measure",true);
         if(action=="apply") obj->setProperty("plan",plan);
         plan=var();
         exchange=folder.getChildFile(Uuid().toString()+".json");
@@ -141,8 +159,9 @@ public:
             return;
         }
         busy=true;
-        show("WORKING",action=="preview"?"Reading mixer settings and asking Codex for a preview...":
-             action=="apply"?"Checking the session and applying edits...":"Reading REAPER tracks locally...");
+        show("WORKING",action=="analyse"?"Measuring post-fader audio locally. Keep REAPER stopped during the render dry run.":
+             action=="preview"?"Preparing a preview. Balance requests measure audio first. Please keep this project open and stopped.":
+             action=="apply"?"Checking the session and applying edits. Measured previews also run a second analysis...":"Reading REAPER tracks locally...");
     }
     void timerCallback() override {
         for(int c=0;c<2;++c) {
@@ -154,8 +173,11 @@ public:
         auto answer=JSON::parse(exchange.loadFileAsString());
         exchange.deleteFile();
         plan=answer.hasProperty("text") ? answer.getProperty("plan",var()) : var();
-        if(answer.hasProperty("text"))
-            show(plan.isObject()?"REVIEW":"READY",answer["text"].toString());
+        if(answer.hasProperty("text")) {
+            auto result=answer.getProperty("status","READY").toString();
+            includeAnalysis=(result=="ANALYSIS");
+            show(plan.isObject()?String("REVIEW"):result,answer["text"].toString());
+        }
         else
             show("CHECK SETUP",answer.getProperty("error","Companion failed. Run the Terminal connection test.").toString());
     }
@@ -172,12 +194,12 @@ public:
         label("REAPER    /    CODEX",685,21,238,15,ink,Justification::centredRight);
         g.setColour(cream.withAlpha(.15f)); g.fillRect(654,93,1,461);
         label("MIX INSTRUCTION",30,89,240,15,gold);
-        label("VOLUME   /   PAN",401,89,231,13,sage,Justification::centredRight);
+        label("ENTER   /   PREVIEW",401,89,231,13,sage,Justification::centredRight);
         label("SESSION   /   PREVIEW",30,277,260,15,gold);
         label(status,390,277,242,14,sage,Justification::centredRight);
         label("MASTER   /   STEREO",677,89,248,15,gold,Justification::centred);
         label("SAMPLE PEAK     /     dBFS",676,525,250,13,sage,Justification::centred);
-        label("Scan stays local. Preview sends your prompt, track names and mixer settings to Codex. Audio stays local.",30,570,900,14,sage);
+        label("Preview sends instructions, track names, settings and available measurements to Codex. Audio stays local.",30,570,900,14,sage);
     }
 };
 AudioProcessorEditor* MixProcessor::createEditor() { return new MixEditor(*this); }

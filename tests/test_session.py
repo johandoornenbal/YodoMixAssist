@@ -22,6 +22,19 @@ class Session(unittest.TestCase):
             with self.assertRaises(ValueError):
                 assist.validate([dict(index=index,field=field,value=value)], [dict(volume_db=0,pan=0)])
 
+    def test_balance_exclusions(self):
+        tracks = [dict(index=i, muted=False, soloed=False, is_folder=False, volume_db=0.)
+                  for i in range(2)]
+        levels = [dict(integrated_lufs=-12), dict(integrated_lufs=-21)]
+        for key in ("muted", "soloed", "is_folder"):
+            tracks[0][key] = True
+            self.assertEqual(assist.rough_balance(tracks, levels), [])
+            tracks[0][key] = False
+        levels[0]["silent"] = True
+        self.assertEqual(assist.rough_balance(tracks, levels), [])
+        levels[0] = dict(integrated_lufs=-20.8)
+        self.assertEqual(assist.rough_balance(tracks, levels), [])
+
     def test_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -30,8 +43,13 @@ class Session(unittest.TestCase):
             fake = root / "codex"
             fake.write_text("""#!/bin/sh
 if [ "$1" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
-cat >/dev/null
+input=$(cat)
 while [ "$1" != "-o" ]; do shift; done
+if echo "$input" | grep -q 'please balance the tracks'; then
+    echo "$input" | grep -q 'integrated_lufs' || exit 5
+    echo '{"summary":"No proposed changes","edits":[]}' > "$2"
+    exit 0
+fi
 echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_db","value":-2},{"index":0,"field":"pan","value":-0.3}]}' > "$2"
 """)
             fake.chmod(0o700)
@@ -43,7 +61,8 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 for name in ("assist.py", "schema.json", "codex"):
                     copy(root/name,folder)
                 (folder/"venv").symlink_to(sys.prefix)
-                (folder/"codex").write_text(fake.read_text().replace("Lower vocal and pan left","Keep the vocal centred and move the guitar left.").replace("-2}","-1.5}").replace('"index":0,"field":"pan"','"index":1,"field":"pan"'))
+            guitar=dict(track,index=1,name="Guitar L",guid="B")
+            measures = []
             writes = []
             stop = threading.Event()
             playback = [0]
@@ -59,8 +78,13 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                         f,args=data["func"],data["args"]
                         result={"ok":True,"id":data["id"]}
                         if f=="GetBridgeVersion": result.update(version="1.17.1")
-                        elif f=="GetAllTracksInfo": result.update(tracks=[track,dict(track,index=1,name="Guitar L",guid="B")] if fixture else [track])
-                        elif f=="GetTrackInfo": result.update(info=track)
+                        elif f=="GetAllTracksInfo": result.update(tracks=[track,guitar])
+                        elif f=="GetTrackInfo": result.update(info=[track,guitar][args[0]])
+                        elif f=="MeasureTracks":
+                            measures.append(args)
+                            result.update(tracks=[dict(track_index=i,integrated_lufs=(-14 if i==0 else -22)+t["volume_db"],
+                                rms_dbfs=-19,sample_peak_dbfs=-4,true_peak_dbtp=-3.7,correlation=.85,balance_db=.2,
+                                bands=[dict(hz=125,dbfs=-23)]) for i,t in enumerate([track,guitar])])
                         elif f=="GetProjectName": result.update(name="Test.rpp")
                         elif f=="GetPlayState": result.update(ret=playback[0])
                         elif f=="SetMediaTrackInfo_Value":
@@ -105,6 +129,26 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 self.assertEqual(len(writes),2)
                 self.assertAlmostEqual(track["volume_db"],-2.)
                 self.assertAlmostEqual(track["pan"],-.3)
+                self.assertFalse(measures)
+                local=run(action="analyse")
+                for expected in ["125 Hz","RMS","LUFS","Peak","Correlation","L-R"]:
+                    self.assertIn(expected, local.get("text",""), local)
+                self.assertTrue(measures[0][0]["spectrum"])
+                request=dict(action="preview",prompt="Can you please balance the tracks?")
+                playback[0]=1
+                self.assertIn("Stop REAPER",run(**request)["error"])
+                playback[0]=0
+                response=run(**request)
+                self.assertIn("Local balance",response.get("text",""),response)
+                self.assertEqual(len(writes),2)
+                self.assertEqual(response["plan"]["edits"],[dict(index=0,field="volume_db",value=-5)])
+                comparison=run(action="apply",plan=response["plan"])
+                self.assertIn("-16.00 → -19.00",comparison.get("text",""),comparison)
+                self.assertEqual(len(measures),3)
+                track["muted"]=True
+                response=run(**request)
+                self.assertEqual(response["status"],"NO CHANGES")
+                self.assertFalse(response.get("plan"))
             finally:
                 stop.set()
                 thread.join()
