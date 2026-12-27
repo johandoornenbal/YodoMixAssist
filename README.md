@@ -54,6 +54,9 @@ Expect a ChatGPT login status and a JSON response with both track names. No mixe
 
 ## Troubleshooting
 
+If setup cannot find a tool, run `bash scripts/setup-assistant-mac.sh --doctor`. It reports the executable paths and versions without installing anything. It checks Homebrew, local user directories and the Codex app bundle in addition to PATH. If a tool is elsewhere, set its absolute path for this Terminal session, for example `export YODO_CODEX_BIN="/actual/path/to/codex"` or `export YODO_UV_BIN="/actual/path/to/uv"`. Repeat the check, then run setup with REAPER closed. You can sign in through `"$HOME/Library/Application Support/YodoMixAssist/codex" login` after setup even when your Terminal cannot find Codex by name.
+
+
 - **Bridge timeout** — Restart REAPER. In Actions, look for reaper_mcp_bridge.lua. If the bridge is not running, load it from REAPER's Scripts folder and run it once. Do not start a second copy. Check that the project contains tracks.
 - **Codex failed** — Verify `codex login status`, account limits and connectivity. Update with `brew upgrade --cask codex` if installed via Homebrew, then rerun the companion installer with REAPER closed.
 - **Session changed** — Stop playback, scan and preview again. Avoid tracks with active volume or pan automation.
