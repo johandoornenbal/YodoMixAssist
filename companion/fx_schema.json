@@ -1,0 +1,8 @@
+{
+  "type":"object","additionalProperties":false,"required":["summary","parameter","delta"],
+  "properties":{
+    "summary":{"type":"string"},
+    "parameter":{"type":"integer","description":"Listed parameter index, or -1 for no edit"},
+    "delta":{"type":"number","description":"Signed fraction of full parameter travel, at most 0.03 in either direction"}
+  }
+}

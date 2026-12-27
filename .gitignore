@@ -5,3 +5,5 @@ work/
 __pycache__/
 *.pyc
 request.lock
+.venv/
+fx-observations.json

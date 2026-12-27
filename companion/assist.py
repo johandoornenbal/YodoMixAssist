@@ -1,6 +1,7 @@
 """One local request per process. Only Apply may issue mixer writes."""
 import asyncio
 import fcntl
+import fx_learning as fx
 import json
 import math
 import os
@@ -33,7 +34,7 @@ def describe(track):
     return f"{track['index']+1:02}   {name}"
 
 
-def propose(prompt, tracks, measurements=None):
+def propose(prompt, tracks, measurements=None, *, plugin=None):
     context = [{k: t[k] for k in ("index", "name", "volume_db", "pan", "muted", "soloed")}
                for t in tracks]
     if measurements:
@@ -53,7 +54,12 @@ tracks. Do not adjust both a folder and its children. For general balance use mo
 on prominent tracks and leave pan alone. Never invent missing figures. No master edits. For advice, ambiguity, unsupported tasks or missing measurements return
 empty edits and explain. Never claim to hear audio or infer loudness from faders.
 """
-    data = json.dumps({"request": prompt, "tracks": context}, ensure_ascii=False)
+    payload = {"request": prompt, "tracks": context}
+    schema = "schema.json"
+    if plugin is not None:
+        task, schema = fx.TASK, "fx_schema.json"
+        payload = {"request":prompt, **plugin}
+    data = json.dumps(payload, ensure_ascii=False)
     require(len(data) < 60000, "Session too large for this preview.")
     with tempfile.TemporaryDirectory() as work:
         env = dict(os.environ)
@@ -66,7 +72,7 @@ empty edits and explain. Never claim to hear audio or infer loudness from faders
         result = Path(work) / "result.json"
         command = [str(HOME / "codex"), "exec", "--ephemeral", "--skip-git-repo-check",
                    "--ignore-user-config", "--sandbox", "read-only", "--disable", "shell_tool",
-                   "--output-schema", str(HOME / "schema.json"), "-o", str(result), "-"]
+                   "--output-schema", str(HOME / schema), "-o", str(result), "-"]
         run = subprocess.run(command, input=task+data, text=True, cwd=work, env=env, timeout=120,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if run.returncode or not result.exists():
@@ -103,6 +109,7 @@ async def snapshot(call):
     for i, t in enumerate(rows):
         require(t["index"] == i and t["guid"], "Incomplete track list. Check REAPER bridge.")
         tracks.append({k: t[k] for k in ("index", "guid", "name", "volume_db", "pan", "muted", "soloed")})
+        tracks[-1]["fx_names"] = t.get("fx_names") or []
         tracks[-1]["is_folder"] = bool(t.get("is_folder"))
     return {"project": name, "tracks": tracks}
 
@@ -204,6 +211,18 @@ async def handle(request, call, planner=propose):
     if action == "preview":
         prompt = request["prompt"].strip()
         require(prompt, "Enter a mix instruction first.")
+        plugin = await fx.discover(prompt, tracks, call)
+        if plugin:
+            rows, note = await measure(call,state)
+            await fx.confirm(call,plugin)
+            i = plugin["track_index"]
+            baseline = fx.metrics(rows[i])
+            context = fx.context(plugin,baseline)
+            context["track"] = describe(tracks[i])
+            plan = planner(prompt,tracks,plugin=context)
+            response = fx.review(state,plugin,baseline,plan,heading,context["observations"])
+            response["text"] += "\n\n"+report_measurements([tracks[i]],[rows[i]],note)
+            return response
         general = re.fullmatch(r"(?:can you |could you |would you )?(?:please )?(?:re)?balance (?:the |my |these |both |all |all the )?tracks[?.! ]*",
                                prompt, re.I)
         measured = request.get("measure") or re.search(
@@ -243,6 +262,15 @@ async def handle(request, call, planner=propose):
     require(action == "apply", "Unknown operation.")
     plan = request["plan"]
     require(same_session(state, plan["state"]), "Project or mixer changed. Preview again.")
+    if "fx" in plan:
+        async def verify_session():
+            require(same_session(state, await snapshot(call)), "Session changed. Preview again.")
+
+        async def remeasure(index):
+            rows,_ = await measure(call,state)
+            return rows[index]
+
+        return await fx.apply(plan,call,remeasure,verify_session,heading)
     edits = validate(plan["edits"], tracks)
     completed = 0
     try:

@@ -1,8 +1,29 @@
 # YodoMixAssist 0.2
 
-A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the master FX chain. It displays the passing signal and lets you preview and apply track fader and pan changes using Codex with ChatGPT sign-in.
+A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the master FX chain. It displays the passing signal and lets you preview and apply track fader, pan and named plugin changes using Codex with ChatGPT sign-in.
 
 ![Editor with a simulated two-track preview](YodoMixAssist.png)
+
+## Learn a track plugin
+
+Already using 0.2? This is a companion-only update. Quit REAPER and run these commands from your checkout. The installed VST3 can stay in place.
+
+```bash
+git pull --ff-only
+bash scripts/setup-assistant-mac.sh
+```
+
+1. Open a saved project, stop transport, clear solos and disable automation writes. Insert the plugin on an audible track. For a full mix use a track or folder carrying the mix. Master FX and take FX are outside this workflow.
+2. Try **Learn Michelangelo on track 1. Improve the EQ and consider subtle saturation. Aim for 90% on the pink meter.** Use the name shown in REAPER. If several tracks have that plugin, specify a track number or select one track. Give repeated instances on a single track distinct names.
+3. Preview reads the FX controls and runs a local spectrum and loudness analysis. Codex can propose one continuous control move of up to 3% of full travel. Review the track, plugin, control, current display and normalized target. A percentage of travel is different from dB. Small moves can still sound dramatic. No changes are made during preview.
+4. **Apply changes** verifies the session, slot, plugin name, parameter layout and values, then writes one control and checks the result. Keep the project stopped and unchanged during both passes. If measurement fails after the write, the edit may remain. Use REAPER Undo to revert.
+5. Preview again to use the previous response. Learning means reusing measured changes in octave levels, loudness and peaks for the same plugin name and control layout. It does not train a model or isolate the plugin from downstream processing. Different settings, source material and automation can change the result. Listen and compare at matched levels.
+
+**Pink estimate** uses the weighting and warm target from [YodoPinkMeter](https://github.com/johandoornenbal/YodoPinkMeter/blob/main/Source/MeterDSP.h) with the bridge's coarser octave bands. It needs six usable bands. The actual playback AVG uses 30 bands and clears on stop. Check AVG during playback with the meter after the plugin. A 90% target is guidance, never a guaranteed result.
+
+Only enabled, online track FX with up to 256 controls are inspected. Apply requires a verified 0–1 native range and skips known toggles, stepped parameters and utility controls. Some plugins expose no usable controls. Avoid editing the FX chain during review, especially swapping identically named instances.
+
+The companion keeps up to 200 observations in `~/Library/Application Support/YodoMixAssist/fx-observations.json`. Delete that file with REAPER closed to forget them. A named FX preview sends Codex the instruction, track label, plugin name, parameter labels and values, numerical measurements and up to 12 matching observations. Raw audio and plugin state chunks stay out of the prompt.
 
 ## Update from 0.1
 
@@ -72,7 +93,7 @@ Expect a ChatGPT login status and a JSON response with both track names. No mixe
 
 - Audio passes through unchanged. The two master needles display sample peaks in dBFS. The companion analyses audio locally. Codex receives numerical measurements for measured previews and cannot listen to your mix.
 - Scan reads the active REAPER project locally through TwelveTake MCP over stdio. Preview sends Codex the instruction, track names, indices, fader and pan values, mute and solo status, plus available measurements for measured previews. Avoid confidential names or prompts. No audio files, project paths or audio buffers are included in the prompt.
-- Each preview is independent. Codex returns structured recommendations. The local companion handles mixer calls. It accepts at most eight edits, only track volume (−60 to +6 dB, maximum 6 dB per move) and pan. Master edits, FX, automation and routing are outside this first version.
+- Mixer previews accept up to eight track volume (−60 to +6 dB, maximum 6 dB per move) and pan edits. Named FX previews use a separate single-control plan and leave faders and pan alone. Master edits, automation and routing changes are excluded.
 - Apply checks the active project name, track IDs, order and mixer state, then checks transport and each target and reads back the result. Edits are sequential. If one fails, earlier changes may remain. Stop and inspect REAPER's undo history before trying again. Do not switch tabs, reorder tracks or start playback during Apply.
 - One helper request runs at a time. Closing the window does not cancel a running request. Request files are normally deleted after the reply. A crash or early close can leave JSON data in the companion directory.
 

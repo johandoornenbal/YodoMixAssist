@@ -13,9 +13,26 @@ from shutil import copy
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "companion"))
 import assist
+import fx_learning as fx
 
 
 class Session(unittest.TestCase):
+    def test_fx_limits_and_pink(self):
+        ctrl = dict(name="Saturation",normalized=.5,toggle=False)
+        for changes in (dict(toggle=True),dict(steps=5),dict(name="Bypass"),dict(name="Program")):
+            with self.assertRaises(ValueError):
+                fx.validate(dict(params=[dict(ctrl,**changes)]),0,.01)
+        for index,delta in [(-1,.01),(True,.01),(0,.04),(0,math.nan),(0,0)]:
+            with self.assertRaises(ValueError):
+                fx.validate(dict(params=[ctrl]),index,delta)
+        self.assertTrue(fx.matches("Use the Nova plugin","VST3: Nova (TDR)"))
+        self.assertFalse(fx.matches("pink meter","VST3: Pink Meter"))
+        self.assertIsNone(fx.pink(dict(bands=[])))
+        flat = [dict(hz=125*2**i,dbfs=-30) for i in range(7)]
+        self.assertEqual(fx.pink(dict(bands=flat)),100.)
+        flat[4]["dbfs"] += 12
+        self.assertLess(fx.pink(dict(bands=flat)),90)
+
     def test_bounds(self):
         for index, field, value in [(-1,"pan",0),(0,"pan",1.01),(0,"volume_db",7),
                                     (0,"volume_db",-10),(0,"delete",1),(0,"pan",math.nan)]:
@@ -38,13 +55,21 @@ class Session(unittest.TestCase):
     def test_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("assist.py", "schema.json"):
+            for name in ("assist.py", "schema.json", "fx_learning.py", "fx_schema.json"):
                 copy(ROOT / "companion" / name, root)
             fake = root / "codex"
             fake.write_text("""#!/bin/sh
 if [ "$1" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
 input=$(cat)
 while [ "$1" != "-o" ]; do shift; done
+if echo "$input" | grep -q 'Michelangelo'; then
+    echo "$input" | grep -q 'Saturation' || exit 6
+    echo "$input" | grep -q 'pink_estimate' || exit 7
+    summary=trial
+    if echo "$input" | grep -q 'band_change_db'; then summary=learned; fi
+    printf '{"summary":"%s","parameter":0,"delta":0.01}' "$summary" > "$2"
+    exit 0
+fi
 if echo "$input" | grep -q 'please balance the tracks'; then
     echo "$input" | grep -q 'integrated_lufs' || exit 5
     echo '{"summary":"No proposed changes","edits":[]}' > "$2"
@@ -58,10 +83,13 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
             if fixture:
                 folder=root/"Library/Application Support/YodoMixAssist"
                 folder.mkdir(parents=True)
-                for name in ("assist.py", "schema.json", "codex"):
+                for name in ("assist.py", "schema.json", "fx_learning.py", "fx_schema.json", "codex"):
                     copy(root/name,folder)
                 (folder/"venv").symlink_to(sys.prefix)
             guitar=dict(track,index=1,name="Guitar L",guid="B")
+            plugin="VST3: Michelangelo (Test)"
+            knob=dict(index=0,name="Saturation",display="50%",normalized=.5,toggle=False)
+            fx_writes=[]
             measures = []
             writes = []
             stop = threading.Event()
@@ -80,11 +108,23 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                         if f=="GetBridgeVersion": result.update(version="1.17.1")
                         elif f=="GetAllTracksInfo": result.update(tracks=[track,guitar])
                         elif f=="GetTrackInfo": result.update(info=[track,guitar][args[0]])
+                        elif f=="GetTrackFXList":
+                            result.update(fx=[dict(name=plugin,index=0,enabled=True,offline=False)])
+                        elif f=="GetFXParams":
+                            result.update(fx_name=plugin,total=1,truncated=False,params=[knob])
+                        elif f=="TrackFX_GetParam":
+                            result.update(min=0,max=1,value=knob["normalized"])
+                        elif f=="TrackFX_SetParam":
+                            fx_writes.append(args)
+                            knob.update(normalized=args[3],display="51%")
+                            result.update(ret=True)
+                        elif f=="GetSelectedTracks":
+                            result.update(tracks=[])
                         elif f=="MeasureTracks":
                             measures.append(args)
                             result.update(tracks=[dict(track_index=i,integrated_lufs=(-14 if i==0 else -22)+t["volume_db"],
                                 rms_dbfs=-19,sample_peak_dbfs=-4,true_peak_dbtp=-3.7,correlation=.85,balance_db=.2,
-                                bands=[dict(hz=125,dbfs=-23)]) for i,t in enumerate([track,guitar])])
+                                bands=[dict(hz=125*2**j,dbfs=-23-j*j*.45+knob["normalized"]*j) for j in range(7)]) for i,t in enumerate([track,guitar])])
                         elif f=="GetProjectName": result.update(name="Test.rpp")
                         elif f=="GetPlayState": result.update(ret=playback[0])
                         elif f=="SetMediaTrackInfo_Value":
@@ -149,6 +189,29 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 response=run(**request)
                 self.assertEqual(response["status"],"NO CHANGES")
                 self.assertFalse(response.get("plan"))
+                track.update(muted=False,fx_names=[plugin,"VST3: Pink Meter"])
+                request=dict(action="preview",prompt="Learn the Michelangelo plugin on this track. Use the Michelangelo EQ to improve the mix. It has saturation as well. Pink meter target 90 %")
+                response=run(**request)
+                self.assertIn("trial",response.get("text",""),response)
+                self.assertIn("Saturation",response["text"])
+                self.assertIn("Pink estimate",response["text"])
+                review=response["plan"]
+                self.assertFalse(fx_writes)
+                knob["normalized"]=.6
+                self.assertIn("Unexpected FX",run(action="apply",plan=review)["error"])
+                knob["normalized"]=.5
+                playback[0]=1
+                self.assertIn("Stop REAPER",run(action="apply",plan=review)["error"])
+                playback[0]=0
+                self.assertFalse(fx_writes)
+                result=run(action="apply",plan=review)
+                self.assertIn("Saved this track response",result.get("text",""),result)
+                self.assertEqual(fx_writes,[[0,0,0,.51]])
+                self.assertEqual(len(writes),3)
+                self.assertIn("learned",run(**request)["text"])
+                guitar["fx_names"]=[plugin]
+                self.assertIn("select its track",run(**request)["error"])
+                self.assertEqual(len(fx_writes),1)
             finally:
                 stop.set()
                 thread.join()
