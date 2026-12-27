@@ -57,5 +57,6 @@ launcher="$(mktemp "$home/.codex.XXXXXX")"
 } > "$launcher"
 chmod 700 "$launcher"
 mv -f "$launcher" "$home/codex"
+"$home/venv/bin/python" "$home/assist.py" --models
 "$home/venv/bin/twelvetake-reaper-mcp" --install-bridge --autostart
 echo "Run \"$home/codex\" login, choose ChatGPT, then open REAPER and run this script with --check."

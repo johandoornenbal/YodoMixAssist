@@ -1,17 +1,26 @@
-# YodoMixAssist 0.2
+# YodoMixAssist 0.3
 
 A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the master FX chain. It displays the passing signal and lets you preview and apply track fader, pan and named plugin changes using Codex with ChatGPT sign-in.
 
 ![Editor with a simulated two-track preview](YodoMixAssist.png)
 
-## Learn a track or master plugin
+## Choose a Codex model
 
-Already using 0.2? This is a companion-only update. Quit REAPER and run these commands from your checkout. The installed VST3 can stay in place.
+Version 0.3 needs both the VST3 and companion update. Quit REAPER and run these commands from your checkout.
 
 ```bash
 git pull --ff-only
+bash scripts/build-sign-install-mac.sh
 bash scripts/setup-assistant-mac.sh
 ```
+
+- **Model** starts at CLI default. Pick a model or type a model ID and press Return. The installer reads the installed Codex CLI catalog and falls back to its bundled list if needed. Availability depends on your account. Refresh the list after updating Codex by rerunning the companion installer and reopening the editor.
+- **Reasoning** offers Default and the supported choices among Low, Medium, High and Extra High. For an unknown model the CLI validates support. Default leaves the effort unset. Higher effort may take longer.
+- **Last preview** shows the model and effort reported by the Codex CLI startup banner for that preview. The CLI cannot independently confirm backend routing. Missing model metadata displays “Model unreported”. Scan, Analyse and Apply run locally.
+
+Settings are saved with the plugin instance in the REAPER project. Changing a setting clears the pending proposal. Preview again before applying. Both mixer and FX previews use the same choices. The companion retains its isolated CLI configuration and never edits your Codex preferences.
+
+## Learn a track or master plugin
 
 1. Open a saved project, stop transport, clear solos and disable automation writes. Insert the plugin on an audible track. For a full mix use the normal master FX chain. Scan tracks lists the master chain first. Take FX and monitoring FX are excluded.
 2. Try **Learn Michelangelo on the master track, first plugin. Document the lessons. Improve the EQ and consider subtle saturation. Aim for 90% on the pink meter.** Use the name shown in REAPER. If several tracks have that plugin, specify a track number or select one track. Give repeated instances on a single track distinct names.
@@ -29,15 +38,7 @@ Only enabled, online track FX with up to 256 controls are inspected. Apply requi
 
 The companion keeps up to 200 observations in `~/Library/Application Support/YodoMixAssist/fx-observations.json`. Delete that file with REAPER closed to forget them. A named FX preview sends Codex the instruction, track label, plugin name, parameter labels and values, numerical measurements and up to 12 matching observations. Raw audio and plugin state chunks stay out of the prompt.
 
-## Update from 0.1
-
-Quit REAPER. In the YodoMixAssist checkout run all three commands to update both the VST3 and the companion.
-
-```bash
-git pull --ff-only
-bash scripts/build-sign-install-mac.sh
-bash scripts/setup-assistant-mac.sh
-```
+## REAPER setup
 
 Open REAPER, rescan if the **Analyse tracks** button is missing, and enable **Send all keyboard input to plug-in** in the FX list if REAPER takes your keystrokes.
 

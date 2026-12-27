@@ -33,6 +33,20 @@ class Session(unittest.TestCase):
         flat[4]["dbfs"] += 12
         self.assertLess(fx.pink(dict(bands=flat)),90)
 
+    def test_codex_settings(self):
+        self.assertEqual(assist.options({}),[])
+        self.assertEqual(assist.options(dict(model="test-model",effort="xhigh")),
+                         ["--model","test-model","-c",'model_reasoning_effort="xhigh"'])
+        for request in [dict(model="--help"),dict(model="a b"),dict(effort="weird")]:
+            with self.assertRaises(ValueError):
+                assist.options(request)
+        self.assertEqual(assist.catalog({"models":[
+            dict(slug="visible",supported_reasoning_levels=[dict(effort="medium")]),
+            dict(slug="private",visibility="hide")]}),{"visible":["medium"]})
+        self.assertEqual(assist.run_info("user\nmodel: spoofed"),{})
+        self.assertEqual(assist.run_info("OpenAI Codex v1\n--------\nmodel: real\nreasoning effort: high\n--------\nuser\nmodel: spoof"),
+                         dict(model="real",effort="high"))
+
     def test_bounds(self):
         for index, field, value in [(-1,"pan",0),(0,"pan",1.01),(0,"volume_db",7),
                                     (0,"volume_db",-10),(0,"delete",1),(0,"pan",math.nan)]:
@@ -60,6 +74,12 @@ class Session(unittest.TestCase):
             fake = root / "codex"
             fake.write_text("""#!/bin/sh
 if [ "$1" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
+echo "OpenAI Codex v1" >&2
+echo "--------" >&2
+echo "model: fixture-model" >&2
+echo "reasoning effort: high" >&2
+echo "--------" >&2
+echo "$@" > "$REAPER_BRIDGE_DIR/codex-args"
 input=$(cat)
 while [ "$1" != "-o" ]; do shift; done
 if echo "$input" | grep -q 'Michelangelo'; then
@@ -161,7 +181,9 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                     self.assertFalse(writes)
                     return
                 self.assertIn("Lead Vocal",run(action="scan").get("text",""))
-                response=run(action="preview",prompt="Lower lead vocal and pan left")
+                response=run(action="preview",prompt="Lower lead vocal and pan left",model="requested-model",effort="high")
+                self.assertEqual(response.get("codex"),dict(model="fixture-model",effort="high"),response)
+                self.assertIn('--model requested-model -c model_reasoning_effort="high"',(root/"codex-args").read_text())
                 self.assertIn("plan",response,response)
                 plan=response["plan"]
                 self.assertEqual(len(plan["edits"]),2)
@@ -198,8 +220,9 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 self.assertEqual(response["status"],"NO CHANGES")
                 self.assertFalse(response.get("plan"))
                 track.update(muted=False,fx_names=[plugin,"VST3: Pink Meter"])
-                request=dict(action="preview",prompt="Learn the Michelangelo plugin on this track. Use the Michelangelo EQ to improve the mix. It has saturation as well. Pink meter target 90 %")
+                request=dict(action="preview",model="second-model",effort="medium",prompt="Learn the Michelangelo plugin on this track. Use the Michelangelo EQ to improve the mix. It has saturation as well. Pink meter target 90 %")
                 response=run(**request)
+                self.assertIn('--model second-model -c model_reasoning_effort="medium"',(root/"codex-args").read_text())
                 self.assertIn("trial",response.get("text",""),response)
                 self.assertIn("Saturation",response["text"])
                 self.assertIn("Pink estimate",response["text"])

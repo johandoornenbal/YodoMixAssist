@@ -36,7 +36,76 @@ def describe(track):
     return f"{track['index']+1:02}   {name}"
 
 
-def propose(prompt, tracks, measurements=None, *, plugin=None):
+MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+EFFORTS = ("low","medium","high","xhigh")
+
+
+def codex_env():
+    env = dict(os.environ)
+    for key in ("OPENAI_API_KEY","CODEX_API_KEY"):
+        env.pop(key,None)
+    return env
+
+
+def catalog(data):
+    result = {}
+    for item in data["models"]:
+        slug = item["slug"]
+        if item.get("visibility","list") != "list" or not MODEL.fullmatch(slug):
+            continue
+        levels = item.get("supported_reasoning_levels")
+        result[slug] = list(EFFORTS) if levels is None else [
+            level for level in EFFORTS if any(option["effort"] == level for option in levels)]
+    return result
+
+
+def update_catalog():
+    # Keep model instructions and provider metadata out of the editor.
+    with tempfile.TemporaryDirectory() as work:
+        for extra in ([],["--bundled"]):
+            try:
+                run = subprocess.run([str(HOME/"codex"),"debug","models",*extra],
+                                     env=codex_env(),cwd=work,capture_output=True,text=True,
+                                     timeout=15,check=True)
+                models = catalog(json.loads(run.stdout))
+                if models:
+                    (HOME/"models.json").write_text(json.dumps(models))
+                    print(f"Found {len(models)} Codex models.")
+                    return
+            except (subprocess.SubprocessError,OSError,ValueError,TypeError,KeyError):
+                continue
+    print("Codex catalog unavailable. Use CLI default or type a model ID.")
+
+
+def options(request):
+    model = request.get("model","")
+    effort = request.get("effort","")
+    require(isinstance(model,str) and (not model or MODEL.fullmatch(model)), "Invalid Codex model ID.")
+    require(effort in ("",*EFFORTS), "Invalid reasoning effort.")
+    args = ["--model",model] if model else []
+    if effort:
+        path = HOME/"models.json"
+        if model and path.exists():
+            levels = json.loads(path.read_text()).get(model,EFFORTS)
+            require(effort in levels, "Unsupported reasoning level. Choose Default or another model.")
+        args.extend(["-c",f'model_reasoning_effort="{effort}"'])
+    return args
+
+
+def run_info(stderr):
+    # Parse only the CLI startup banner, never echoed instructions or model text.
+    parts = re.split(r"(?m)^-{5,}[ \t]*$",stderr,maxsplit=2)
+    if len(parts)!=3 or "OpenAI Codex" not in parts[0]:
+        return {}
+    fields = {}
+    for line in parts[1].splitlines():
+        key,_,value = line.partition(":")
+        if key.strip() in ("model","reasoning effort") and MODEL.fullmatch(value.strip()):
+            fields["model" if key.strip()=="model" else "effort"] = value.strip()
+    return fields
+
+
+def propose(prompt, tracks, measurements=None, *, plugin=None, args=(), info=None):
     context = [{k: t[k] for k in ("index", "name", "volume_db", "pan", "muted", "soloed")}
                for t in tracks]
     if measurements:
@@ -64,9 +133,7 @@ empty edits and explain. Never claim to hear audio or infer loudness from faders
     data = json.dumps(payload, ensure_ascii=False)
     require(len(data) < 60000, "Session too large for this preview.")
     with tempfile.TemporaryDirectory() as work:
-        env = dict(os.environ)
-        for key in ("OPENAI_API_KEY", "CODEX_API_KEY"):
-            env.pop(key, None)
+        env = codex_env()
         login = subprocess.run([str(HOME / "codex"), "login", "status"], cwd=work, env=env,
                                timeout=15, capture_output=True, text=True)
         require(not login.returncode and "chatgpt" in (login.stdout+login.stderr).lower(),
@@ -74,12 +141,14 @@ empty edits and explain. Never claim to hear audio or infer loudness from faders
         result = Path(work) / "result.json"
         command = [str(HOME / "codex"), "exec", "--ephemeral", "--skip-git-repo-check",
                    "--ignore-user-config", "--sandbox", "read-only", "--disable", "shell_tool",
-                   "--output-schema", str(HOME / schema), "-o", str(result), "-"]
-        run = subprocess.run(command, input=task+data, text=True, cwd=work, env=env, timeout=120,
+                   "--color", "never", *args, "--output-schema", str(HOME / schema), "-o", str(result), "-"]
+        run = subprocess.run(command, input=task+data, text=True, cwd=work, env=env, timeout=300,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if run.returncode or not result.exists():
             raise RuntimeError("Codex failed. Check codex login status, update Codex and retry. "
                                + run.stderr.strip().split("\n")[-1][:180])
+        if info is not None:
+            info.update(run_info(run.stderr))
         return json.loads(result.read_text())
 
 
@@ -353,16 +422,27 @@ async def main(request):
             require(data.get("ok"), str(data.get("error", "REAPER bridge did not respond."))[:300])
             return data
 
-        return await handle(request, call)
+        if request["action"] != "preview":
+            return await handle(request,call)
+        args = options(request)
+        info = {}
+        def planner(*values, **kwargs):
+            return propose(*values, **kwargs, args=args, info=info)
+        answer = await handle(request,call,planner)
+        answer["codex"] = info
+        return answer
 
 
 if __name__ == "__main__":
     os.umask(0o077)
+    if sys.argv[1:] == ["--models"]:
+        update_catalog()
+        sys.exit(0)
     try:
         with (HOME / "request.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             request = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv)>1 else {"action":"scan"}
-            result = asyncio.run(asyncio.wait_for(main(request), 1450))
+            result = asyncio.run(asyncio.wait_for(main(request), 1650))
     except Exception as error:
         while isinstance(error, BaseExceptionGroup):
             error = error.exceptions[0]

@@ -30,6 +30,21 @@ int main(int argc,char** argv) {
             edit->clear();
         }
     }
+    auto* model=dynamic_cast<ComboBox*>(ui->findChildWithID("model"));
+    auto* effort=dynamic_cast<ComboBox*>(ui->findChildWithID("effort"));
+    if(!model || !effort || model->getText()!="CLI default" || effort->getText()!="Default") return 8;
+    model->setText("test-model",sendNotificationSync);
+    effort->setSelectedId(5,sendNotificationSync);
+    MemoryBlock saved;
+    p->getStateInformation(saved);
+    ui.reset();
+    p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    ui.reset(p->createEditor());
+    model=dynamic_cast<ComboBox*>(ui->findChildWithID("model"));
+    effort=dynamic_cast<ComboBox*>(ui->findChildWithID("effort"));
+    if(model->getText()!="test-model" || effort->getText()!="Extra High") return 9;
+    model->setSelectedId(1,sendNotificationSync);
+    effort->setSelectedId(1,sendNotificationSync);
     if(argc>1) {
         TextEditor* prompt=nullptr;
         TextButton* preview=nullptr;
@@ -61,6 +76,10 @@ int main(int argc,char** argv) {
         FileOutputStream out(File::getCurrentWorkingDirectory().getChildFile(argv[1]));
         out.setPosition(0); out.truncate();
         if(!PNGImageFormat().writeImageToStream(image,out)) return 3;
+        if(argc>2) {
+            effort->setSelectedId(3,sendNotificationSync);
+            if(apply->isEnabled()) return 10;
+        }
     }
     return 0;
 }

@@ -37,8 +37,26 @@ public:
     void setCurrentProgram(int) override {}
     const String getProgramName(int) override { return {}; }
     void changeProgramName(int,const String&) override {}
-    void getStateInformation(MemoryBlock& b) override { b.reset(); }
-    void setStateInformation(const void*,int) override {}
+    CriticalSection settingsLock;
+    String model,effort;
+    std::atomic<unsigned> restored{0};
+    void getStateInformation(MemoryBlock& b) override {
+        const ScopedLock lock(settingsLock);
+        XmlElement settings("CodexSettings");
+        settings.setAttribute("model",model);
+        settings.setAttribute("effort",effort);
+        copyXmlToBinary(settings,b);
+    }
+    void setStateInformation(const void* data,int bytes) override {
+        const ScopedLock lock(settingsLock);
+        ++restored;
+        model.clear();
+        effort.clear();
+        if(auto xml=getXmlFromBinary(data,bytes); xml && xml->hasTagName("CodexSettings")) {
+            model=xml->getStringAttribute("model");
+            effort=xml->getStringAttribute("effort");
+        }
+    }
     bool hasEditor() const override { return true; }
     AudioProcessorEditor* createEditor() override;
 };
@@ -58,6 +76,42 @@ class MixEditor final : public AudioProcessorEditor, private Timer {
         }
     } prompt;
     TextEditor report;
+    ComboBox modelMenu, effortMenu;
+    var catalog;
+    const StringArray efforts{"","low","medium","high","xhigh"};
+    const StringArray labels{"Default","Low","Medium","High","Extra High"};
+    String lastRun="No preview yet";
+    bool awaitingPreview=false;
+    unsigned revision=0;
+    void readSettings() {
+        const ScopedLock lock(mix.settingsLock);
+        revision=mix.restored.load();
+        modelMenu.setText(mix.model.isEmpty()?String("CLI default"):mix.model,dontSendNotification);
+        fillEfforts(mix.effort);
+    }
+
+    String modelId() const {
+        auto text=modelMenu.getText().trim();
+        return text=="CLI default" ? String() : text;
+    }
+    void fillEfforts(String current) {
+        effortMenu.clear(dontSendNotification);
+        auto available=catalog.getProperty(Identifier(modelId().isEmpty()?String("default"):modelId()),var());
+        for(int i=0;i<efforts.size();++i)
+            if(i==0 || !available.isArray() || available.getArray()->contains(var(efforts[i])))
+                effortMenu.addItem(labels[i],i+1);
+        int id=efforts.indexOf(current)+1;
+        effortMenu.setSelectedId(effortMenu.indexOfItemId(id)>=0?id:1,dontSendNotification);
+    }
+    void saveSettings() {
+        {
+            const ScopedLock lock(mix.settingsLock);
+            mix.model=modelId();
+            mix.effort=efforts[effortMenu.getSelectedId()-1];
+        }
+        mix.updateHostDisplay(AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+        if(plan.isObject()) reset();
+    }
     TextButton analyse{"Analyse tracks"};
     bool includeAnalysis=false;
     TextButton scan{"Scan tracks"}, preview{"Preview with Codex"}, apply{"Apply changes"}, clear{"Clear"};
@@ -71,7 +125,30 @@ class MixEditor final : public AudioProcessorEditor, private Timer {
     bool busy=false;
 public:
     explicit MixEditor(MixProcessor& p) : AudioProcessorEditor(p),mix(p) {
-        setSize(954,610);
+        setSize(954,690);
+        catalog=JSON::parse(folder.getChildFile("models.json").loadFileAsString());
+        modelMenu.setComponentID("model");
+        effortMenu.setComponentID("effort");
+        for(auto* menu : {&modelMenu,&effortMenu}) {
+            addAndMakeVisible(menu);
+            menu->setColour(ComboBox::backgroundColourId,ink);
+            menu->setColour(ComboBox::textColourId,cream);
+            menu->setColour(ComboBox::arrowColourId,gold);
+            menu->setColour(ComboBox::outlineColourId,sage.withAlpha(.4f));
+        }
+        modelMenu.setBounds(101,83,268,33);
+        effortMenu.setBounds(475,83,157,33);
+        modelMenu.setEditableText(true);
+        modelMenu.addItem("CLI default",1);
+        if(auto* obj=catalog.getDynamicObject())
+            for(const auto& item:obj->getProperties())
+                modelMenu.addItem(item.name.toString(),modelMenu.getNumItems()+1);
+        readSettings();
+        modelMenu.onChange=[this]{
+            fillEfforts(efforts[effortMenu.getSelectedId()-1]);
+            saveSettings();
+        };
+        effortMenu.onChange=[this]{ saveSettings(); };
         for (auto* editor : {static_cast<TextEditor*>(&prompt),&report}) {
             addAndMakeVisible(editor);
             editor->setMultiLine(true,true);
@@ -87,22 +164,22 @@ public:
         prompt.setInputRestrictions(1200);
         prompt.setReturnKeyStartsNewLine(true);
         prompt.setTextToShowWhenEmpty("Try: Lower the lead vocal by 1.5 dB and pan Guitar L 30% left.",sage);
-        prompt.setBounds(30,124,602,86);
-        report.setBounds(30,312,602,191);
+        prompt.setBounds(30,174,602,86);
+        report.setBounds(30,362,602,191);
         for(auto* b : {&scan,&analyse,&preview,&apply,&clear}) {
             addAndMakeVisible(b);
             bool primary=b==&preview || b==&apply;
             b->setColour(TextButton::buttonColourId,primary?gold:Colour(0xff404e45));
             b->setColour(TextButton::textColourOffId,primary?ink:cream);
         }
-        scan.setBounds(30,223,135,36);
-        analyse.setBounds(176,223,152,36);
-        preview.setBounds(339,223,293,36);
-        clear.setBounds(30,517,100,36);
-        apply.setBounds(466,517,166,36);
+        scan.setBounds(30,273,135,36);
+        analyse.setBounds(176,273,152,36);
+        preview.setBounds(339,273,293,36);
+        clear.setBounds(30,567,100,36);
+        apply.setBounds(466,567,166,36);
         addAndMakeVisible(left); addAndMakeVisible(right);
-        left.setBounds(677,124,248,190);
-        right.setBounds(677,329,248,190);
+        left.setBounds(677,174,248,190);
+        right.setBounds(677,379,248,190);
         scan.onClick=[this]{ includeAnalysis=false; send("scan"); };
         analyse.onClick=[this]{ send("analyse"); };
         prompt.onReturnKey=[this]{ if(prompt.getText().trim().isNotEmpty()) send("preview"); };
@@ -129,6 +206,8 @@ public:
         report.setText(text,false);
         report.setCaretPosition(0);
         prompt.setReadOnly(busy);
+        modelMenu.setEnabled(!busy);
+        effortMenu.setEnabled(!busy);
         scan.setEnabled(!busy);
         analyse.setEnabled(!busy);
         clear.setEnabled(!busy);
@@ -147,7 +226,13 @@ public:
         var request(new DynamicObject());
         auto* obj=request.getDynamicObject();
         obj->setProperty("action",action);
-        if(action=="preview") obj->setProperty("prompt",prompt.getText().trim());
+        awaitingPreview=action=="preview";
+        if(awaitingPreview) {
+            obj->setProperty("prompt",prompt.getText().trim());
+            obj->setProperty("model",modelId());
+            obj->setProperty("effort",efforts[effortMenu.getSelectedId()-1]);
+            lastRun="Waiting for Codex";
+        }
         if(action=="preview" && includeAnalysis) obj->setProperty("measure",true);
         if(action=="apply") obj->setProperty("plan",plan);
         plan=var();
@@ -155,6 +240,7 @@ public:
         if(!exchange.replaceWithText(JSON::toString(request,true,16))
            || !helper.start(StringArray{python.getFullPathName(),script.getFullPathName(),exchange.getFullPathName()},0)) {
             exchange.deleteFile();
+            if(awaitingPreview) lastRun="Preview failed";
             show("SETUP","Could not start the companion. Rerun scripts/setup-assistant-mac.sh.");
             return;
         }
@@ -168,10 +254,28 @@ public:
             levels[c]=jmax(mix.peaks[c].exchange(0.f),levels[c]*.91f);
             (c==0?left:right).setPeak(levels[c]);
         }
+        if(!busy && revision!=mix.restored.load()) {
+            readSettings();
+            reset();
+        }
         if(!busy || helper.isRunning()) return;
         busy=false;
         auto answer=JSON::parse(exchange.loadFileAsString());
         exchange.deleteFile();
+        if(awaitingPreview) {
+            const auto info=answer.getProperty("codex",var());
+            lastRun=info.getProperty("model","Model unreported").toString();
+            if(info.hasProperty("effort"))
+                lastRun+="    /    "+info["effort"].toString();
+            if(answer.hasProperty("error")) lastRun="Preview failed";
+            awaitingPreview=false;
+        }
+        if(revision!=mix.restored.load()) {
+            readSettings();
+            plan=var();
+            show("SETTINGS","Project settings changed during the request. Check the session and preview again.");
+            return;
+        }
         plan=answer.hasProperty("text") ? answer.getProperty("plan",var()) : var();
         if(answer.hasProperty("text")) {
             auto result=answer.getProperty("status","READY").toString();
@@ -192,14 +296,17 @@ public:
         label("YodoMixAssist",28,20,250,31,ink);
         label("DOORNENBAL   /   AUDIO",279,22,230,13,ink);
         label("REAPER    /    CODEX",685,21,238,15,ink,Justification::centredRight);
-        g.setColour(cream.withAlpha(.15f)); g.fillRect(654,93,1,461);
-        label("MIX INSTRUCTION",30,89,240,15,gold);
-        label("ENTER   /   PREVIEW",401,89,231,13,sage,Justification::centredRight);
-        label("SESSION   /   PREVIEW",30,277,260,15,gold);
-        label(status,390,277,242,14,sage,Justification::centredRight);
-        label("MASTER   /   STEREO",677,89,248,15,gold,Justification::centred);
-        label("SAMPLE PEAK     /     dBFS",676,525,250,13,sage,Justification::centred);
-        label("Preview sends instructions, track names, settings and available measurements to Codex. Audio stays local.",30,570,900,14,sage);
+        g.setColour(cream.withAlpha(.15f)); g.fillRect(654,88,1,516);
+        label("MODEL",30,86,68,14,gold);
+        label("REASONING",382,86,90,14,gold);
+        label("LAST PREVIEW    /    "+lastRun,30,614,894,15,cream);
+        label("MIX INSTRUCTION",30,139,240,15,gold);
+        label("ENTER   /   PREVIEW",401,139,231,13,sage,Justification::centredRight);
+        label("SESSION   /   PREVIEW",30,327,260,15,gold);
+        label(status,390,327,242,14,sage,Justification::centredRight);
+        label("MASTER   /   STEREO",677,139,248,15,gold,Justification::centred);
+        label("SAMPLE PEAK     /     dBFS",676,575,250,13,sage,Justification::centred);
+        label("Preview sends instructions, track names, settings and available measurements to Codex. Audio stays local.",30,648,900,14,sage);
     }
 };
 AudioProcessorEditor* MixProcessor::createEditor() { return new MixEditor(*this); }
