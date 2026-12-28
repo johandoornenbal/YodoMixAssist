@@ -133,7 +133,7 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             return dict(ret=True)
         raise AssertionError(tool)
 
-    async def run_trial(self, fail=False):
+    async def run_trial(self, fail=False, planner=None):
         async def fake(*args):
             if fail and self.values != [0.5, 0.5]:
                 raise ValueError("meter failed")
@@ -145,7 +145,9 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             )
 
         with patch.object(m, "render", fake):
-            return await m.optimize(assist, self.bridge, self.state, "Michelangelo on master", self.targets)
+            return await m.optimize(
+                assist, self.bridge, self.state, "Michelangelo on master", self.targets, planner=planner
+            )
 
     @unittest.skipUnless(os.getenv("METER_PROBE"), "set METER_PROBE to the built executable")
     async def test_command_render(self):
@@ -241,7 +243,7 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             if tool == "get_fx_params":
                 self.assertEqual(kw["fx_index"], 1)
                 return dict(fx_name="Airwindows Meter", params=[dict(index=0, name="Score", display="88")])
-            self.fail(tool)
+            return await self.bridge(tool, **kw)
 
         answer = await m.command(assist, bridge, "Read the master meter", "ask")
         self.assertIn("Choose one", answer["text"])
@@ -333,7 +335,9 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
 
     async def test_follow_up_score_routes_to_optimizer(self):
         path = m.ROOT / "Skills" / "Last meter reading.json"
-        m.fx.save(path, dict(name=m.PINK))
+        m.remember_reading(
+            dict(self.state, analysis_range={}), m.PINK, {"avg": 80.58}, "render", {"avg": "/100"}
+        )
         request = dict(
             action="ask",
             prompt="You tell me it is on 80.58/ So that is lower than 95%. "
@@ -346,10 +350,35 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             await assist.dispatch(request, self.bridge, None)
             self.assertEqual(goal.call_args.args[0], "YodoPinkMeter:avg=95..100")
             self.assertEqual(optimize.call_args.args[3], "Michelangelo on master")
+
+            async def changed_selection(tool, **kw):
+                if tool == "get_time_selection":
+                    return dict(ret=[5, 12])
+                return await self.bridge(tool, **kw)
+
+            with self.assertRaisesRegex(ValueError, "current time selection"):
+                await assist.dispatch(request, changed_selection, None)
             m.fx.save(path, dict(name="Airwindows Meter"))
             with self.assertRaisesRegex(ValueError, "no validated percentage objective"):
                 await assist.dispatch(request, self.bridge, None)
             optimize.assert_awaited_once()
+
+    async def test_codex_receives_trial_results_and_cannot_exceed_bounds(self):
+        decisions = iter([(0, 0.01), (0, -0.01), (1, 0.2)])
+        feedback = []
+
+        def planner(prompt, tracks, *, meter_trial):
+            feedback.append(list(meter_trial["trials"]))
+            index, delta = next(decisions)
+            return dict(parameter=index, delta=delta, summary="Test trial")
+
+        answer = await self.run_trial(planner=planner)
+        self.assertFalse(feedback[1][0]["accepted"])
+        self.assertTrue(feedback[2][1]["accepted"])
+        self.assertEqual(self.values, [0.49, 0.5])
+        self.assertIn("outside the allowed list", answer["text"])
+        await assist.rollback(self.bridge)
+        self.assertEqual(self.values, [0.5, 0.5])
 
     async def test_group_undo(self):
         result = await self.run_trial()

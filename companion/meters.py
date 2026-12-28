@@ -539,7 +539,7 @@ async def restore(api, call, record, count):
             api.UNDO.unlink()
 
 
-async def optimize(api, call, state, processor, targets):
+async def optimize(api, call, state, processor, targets, *, planner=None, prompt=""):
     fx.check(not any(t["soloed"] for t in state["tracks"]), "Clear solos first.")
     plugin = await fx.discover(processor, state["tracks"], state["master"], call)
     fx.check(
@@ -578,6 +578,8 @@ async def optimize(api, call, state, processor, targets):
         record["steps"].append(step)
         fx.save(api.UNDO, record)
 
+    trials = []
+    stop_reason = "Trial limit reached."
     for _ in range(6):
         if not any(losses(targets, current)):
             break
@@ -608,8 +610,35 @@ async def optimize(api, call, state, processor, targets):
                         break
                 choices.append((rank, tie, i, delta))
         if not choices:
+            stop_reason = "No eligible moves remain."
             break
-        _, _, i, delta = max(choices, key=lambda c: c[:2])
+        if planner is None:
+            _, _, i, delta = max(choices, key=lambda c: c[:2])
+        else:
+            allowed = {(i, delta) for _, _, i, delta in choices}
+            payload = dict(
+                processor=plugin["name"],
+                controls=[p for p in plugin["params"] if fx.editable(p)],
+                current=current,
+                baseline=baseline,
+                targets=[dict(output=name, low=t["low"], high=t["high"]) for name, t in zip(names, targets)],
+                allowed_moves=[dict(parameter=i, delta=d) for i, d in sorted(allowed)],
+                trials=trials,
+                time_selection=state.get("analysis_range"),
+            )
+            try:
+                decision = planner(prompt, [], meter_trial=payload)
+                i, delta = decision["parameter"], decision["delta"]
+                if i == -1 and delta == 0:
+                    stop_reason = "Codex stopped: " + str(decision["summary"])[:240]
+                    break
+                fx.check(
+                    type(i) is int and fx.finite(delta) and (i, delta) in allowed,
+                    "Codex proposed a move outside the allowed list.",
+                )
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError) as exc:
+                stop_reason = f"Planning stopped: {exc}"
+                break
         attempted.add((i, delta))
         raw = await call(
             "track_fx_get_param",
@@ -640,6 +669,7 @@ async def optimize(api, call, state, processor, targets):
                     accepted=accepted,
                 )
             )
+            trials.append(history[-1])
             fx.save(path, history)
             lines.append(
                 f"{control} {delta:+.0%} {candidate['values']} " + ("kept" if accepted else "reverted")
@@ -655,9 +685,7 @@ async def optimize(api, call, state, processor, targets):
                     fx.save(api.UNDO, prior)
     lines.append(f"Final {current['values']}")
     lines.append(
-        "Target reached."
-        if not any(losses(targets, current))
-        else "Target still unmet after the available trials."
+        "Target reached." if not any(losses(targets, current)) else "Target still unmet. " + stop_reason
     )
     if record["steps"]:
         for p, start in zip(plugin["params"], origin):
@@ -701,6 +729,21 @@ def meter_title(entry):
     ):
         return "Airwindows Meter"
     return title
+
+
+def remember_reading(state, name, readings, source, units):
+    fx.save(
+        ROOT / "Skills" / "Last meter reading.json",
+        dict(
+            name=name,
+            project=state["project"],
+            master_guid=state["master"].get("guid"),
+            analysis_range=state.get("analysis_range"),
+            source=source,
+            readings=readings,
+            units=units,
+        ),
+    )
 
 
 async def master_read(api, call, prompt, teach=None):
@@ -792,7 +835,7 @@ async def master_read(api, call, prompt, teach=None):
             if re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?\s*(?:%|/100|dB(?:FS)?|LUFS)?", text, re.I):
                 if teach:
                     fx.save(path, dict(name=entry["name"], parameter=str(p["index"] + 1), label=p["name"]))
-                fx.save(ROOT / "Skills" / "Last meter reading.json", dict(name=title))
+                remember_reading(await api.snapshot(call), title, {p["name"]: text}, "live", {})
                 return dict(
                     status="METER",
                     text=f"{heading}\n{p['name']}  {text}\nCurrent REAPER parameter display. It may hold the last value when stopped.",
@@ -850,7 +893,13 @@ async def master_read(api, call, prompt, teach=None):
         fx.save(path, binding)
     if len(keys) > 1:
         lines.append(f"To select one output, use Teach master meter FX {index + 1} output {keys[0]}.")
-    fx.save(ROOT / "Skills" / "Last meter reading.json", dict(name=PINK if plugin == "pink" else title))
+    remember_reading(
+        state,
+        PINK if plugin == "pink" else title,
+        {k: values.get(k) for k in keys},
+        "render",
+        {k: outputs[k].get("unit", "raw") for k in keys},
+    )
     method = (
         "YodoPinkMeter reference DSP"
         if plugin == "pink"
@@ -862,7 +911,7 @@ async def master_read(api, call, prompt, teach=None):
     return dict(status="METER", text="\n".join(lines))
 
 
-async def score_request(api, call, prompt, action):
+async def score_request(api, call, prompt, action, planner=None):
     target = re.search(
         r"\b(?:lower than|below|at least|reach(?:es)?|target(?: of)?|to)\s*(\d+(?:\.\d+)?)\s*%",
         prompt,
@@ -893,6 +942,19 @@ async def score_request(api, call, prompt, action):
         or (not previous and len(master_meters) == 1 and "yodopinkmeter" in master_meters[0].lower()),
         "Which meter reported that percentage? Name the meter and output before optimizing.",
     )
+    if not explicit_pink and previous.get("source"):
+        fx.check(
+            previous["project"] == state["project"]
+            and previous.get("master_guid") == state["master"].get("guid"),
+            "The last meter reading belongs to a different project. Read the meter again.",
+        )
+        bounds = await api.analysis_range(call, state)
+        fx.check(
+            previous["source"] == "render"
+            and previous.get("analysis_range") == bounds
+            and fx.finite(previous["readings"].get("avg")),
+            "Read YodoPinkMeter AVG again for the current time selection, or name it explicitly.",
+        )
     processor = "Michelangelo"
     track = re.search(r"\btrack\s*#?\s*(\d+)\b", prompt, re.I)
     if track:
@@ -900,10 +962,10 @@ async def score_request(api, call, prompt, action):
     elif re.search(r"\bmaster\b", prompt, re.I):
         processor += " on master"
     objective = goal(f"{PINK}:avg={target[1]}..100", api.preferences())
-    return await optimize(api, call, state, processor, [objective])
+    return await optimize(api, call, state, processor, [objective], planner=planner, prompt=prompt)
 
 
-async def command(api, call, prompt, action):
+async def command(api, call, prompt, action, *, planner=None):
     teach = re.fullmatch(
         r"teach master meter fx (\d+)(?: (parameter|output) (\w+))?(?: as (.+))?", prompt, re.I
     )
@@ -914,7 +976,7 @@ async def command(api, call, prompt, action):
             "Use parameter for REAPER or output for a meter bundle.",
         )
         return await master_read(api, call, prompt, teach)
-    score = await score_request(api, call, prompt, action)
+    score = await score_request(api, call, prompt, action, planner)
     if score is not None:
         return score
     if master_question(prompt) and not re.match(r"read meter (?!.*\bmaster\b)", prompt, re.I):
@@ -959,9 +1021,12 @@ async def command(api, call, prompt, action):
         profile, plugin = load(read_cmd[1])
         result = await render(api, call, state, [dict(profile=profile, plugin=plugin)], report=True)
         if any(fx.finite(value) for value in result["values"][0].values()):
-            fx.save(
-                ROOT / "Skills" / "Last meter reading.json",
-                dict(name=PINK if plugin == "pink" else profile["name"]),
+            remember_reading(
+                state,
+                PINK if plugin == "pink" else profile["name"],
+                result["values"][0],
+                "render",
+                {k: v.get("unit", "raw") for k, v in profile["outputs"].items()},
             )
         return dict(
             status="METER",
@@ -974,4 +1039,4 @@ async def command(api, call, prompt, action):
     names = run[2].split(",")
     fx.check(1 <= len(names) <= 3, "Use up to three meter targets.")
     targets = [goal(t, api.preferences()) for t in names]
-    return await optimize(api, call, state, run[1], targets)
+    return await optimize(api, call, state, run[1], targets, planner=planner, prompt=prompt)
