@@ -331,6 +331,26 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("5.000–12.000", answer["text"])
             learn.assert_called_once()
 
+    async def test_follow_up_score_routes_to_optimizer(self):
+        path = m.ROOT / "Skills" / "Last meter reading.json"
+        m.fx.save(path, dict(name=m.PINK))
+        request = dict(
+            action="ask",
+            prompt="You tell me it is on 80.58/ So that is lower than 95%. "
+            "Please improve this score using Michelangelo parameter changes (all on master)",
+        )
+        with (
+            patch.object(m, "goal", return_value=self.targets[0]) as goal,
+            patch.object(m, "optimize", return_value=dict(status="APPLIED")) as optimize,
+        ):
+            await assist.dispatch(request, self.bridge, None)
+            self.assertEqual(goal.call_args.args[0], "YodoPinkMeter:avg=95..100")
+            self.assertEqual(optimize.call_args.args[3], "Michelangelo on master")
+            m.fx.save(path, dict(name="Airwindows Meter"))
+            with self.assertRaisesRegex(ValueError, "no validated percentage objective"):
+                await assist.dispatch(request, self.bridge, None)
+            optimize.assert_awaited_once()
+
     async def test_group_undo(self):
         result = await self.run_trial()
         self.assertIn("reverted", result["text"])

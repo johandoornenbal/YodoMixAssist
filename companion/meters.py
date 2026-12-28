@@ -654,6 +654,11 @@ async def optimize(api, call, state, processor, targets):
                 if not record["steps"] and prior:
                     fx.save(api.UNDO, prior)
     lines.append(f"Final {current['values']}")
+    lines.append(
+        "Target reached."
+        if not any(losses(targets, current))
+        else "Target still unmet after the available trials."
+    )
     if record["steps"]:
         for p, start in zip(plugin["params"], origin):
             if abs(p["normalized"] - start) > 1e-5:
@@ -787,6 +792,7 @@ async def master_read(api, call, prompt, teach=None):
             if re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?\s*(?:%|/100|dB(?:FS)?|LUFS)?", text, re.I):
                 if teach:
                     fx.save(path, dict(name=entry["name"], parameter=str(p["index"] + 1), label=p["name"]))
+                fx.save(ROOT / "Skills" / "Last meter reading.json", dict(name=title))
                 return dict(
                     status="METER",
                     text=f"{heading}\n{p['name']}  {text}\nCurrent REAPER parameter display. It may hold the last value when stopped.",
@@ -844,6 +850,7 @@ async def master_read(api, call, prompt, teach=None):
         fx.save(path, binding)
     if len(keys) > 1:
         lines.append(f"To select one output, use Teach master meter FX {index + 1} output {keys[0]}.")
+    fx.save(ROOT / "Skills" / "Last meter reading.json", dict(name=PINK if plugin == "pink" else title))
     method = (
         "YodoPinkMeter reference DSP"
         if plugin == "pink"
@@ -853,6 +860,47 @@ async def master_read(api, call, prompt, teach=None):
     span = api.range_label(state) or f"first {result['seconds']:g} s"
     lines.append(f"{method} on the final master render, {span}. The live display can differ.")
     return dict(status="METER", text="\n".join(lines))
+
+
+async def score_request(api, call, prompt, action):
+    target = re.search(
+        r"\b(?:lower than|below|at least|reach(?:es)?|target(?: of)?|to)\s*(\d+(?:\.\d+)?)\s*%",
+        prompt,
+        re.I,
+    )
+    if not (
+        target
+        and re.search(r"\b(?:improve|raise|increase|optimize|optimise)\b", prompt, re.I)
+        and re.search(r"\bscore\b", prompt, re.I)
+        and re.search(r"\bMichelangelo\b", prompt, re.I)
+    ):
+        return None
+    fx.check(action == "ask", "Press Enter to run meter-guided optimization.")
+    state = await api.snapshot(call)
+    path = ROOT / "Skills" / "Last meter reading.json"
+    previous = json.loads(path.read_text()) if path.exists() else {}
+    explicit_pink = bool(re.search(r"\bYodoPinkMeter\b", prompt, re.I))
+    master_meters = [name for name in state["master"]["fx_names"] if "meter" in name.lower()]
+    if re.search(r"\bAirwindows\b", prompt, re.I) or (
+        not explicit_pink and previous and previous.get("name") != PINK
+    ):
+        raise ValueError(
+            "This meter has no validated percentage objective. Specify a calibrated output and its units, or explicitly target YodoPinkMeter AVG."
+        )
+    fx.check(
+        explicit_pink
+        or previous.get("name") == PINK
+        or (not previous and len(master_meters) == 1 and "yodopinkmeter" in master_meters[0].lower()),
+        "Which meter reported that percentage? Name the meter and output before optimizing.",
+    )
+    processor = "Michelangelo"
+    track = re.search(r"\btrack\s*#?\s*(\d+)\b", prompt, re.I)
+    if track:
+        processor += " on track " + track[1]
+    elif re.search(r"\bmaster\b", prompt, re.I):
+        processor += " on master"
+    objective = goal(f"{PINK}:avg={target[1]}..100", api.preferences())
+    return await optimize(api, call, state, processor, [objective])
 
 
 async def command(api, call, prompt, action):
@@ -866,6 +914,9 @@ async def command(api, call, prompt, action):
             "Use parameter for REAPER or output for a meter bundle.",
         )
         return await master_read(api, call, prompt, teach)
+    score = await score_request(api, call, prompt, action)
+    if score is not None:
+        return score
     if master_question(prompt) and not re.match(r"read meter (?!.*\bmaster\b)", prompt, re.I):
         return await master_read(api, call, prompt)
     learn_cmd = re.fullmatch(
@@ -907,6 +958,11 @@ async def command(api, call, prompt, action):
             learn(read_cmd[1])
         profile, plugin = load(read_cmd[1])
         result = await render(api, call, state, [dict(profile=profile, plugin=plugin)], report=True)
+        if any(fx.finite(value) for value in result["values"][0].values()):
+            fx.save(
+                ROOT / "Skills" / "Last meter reading.json",
+                dict(name=PINK if plugin == "pink" else profile["name"]),
+            )
         return dict(
             status="METER",
             text=describe(profile)

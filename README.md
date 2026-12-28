@@ -22,6 +22,8 @@ Use the full source build and companion installer below. The VST3-only download 
 
 **Read meter YodoPinkMeter** reports the reference AVG. **Remember: YodoPinkMeter=88..93** stores a target for **Optimize Michelangelo on master using YodoPinkMeter**. Explicit target values take precedence. Meter commands run locally. Only numeric target preferences enter this optimizer. General prose preferences continue to guide Codex requests.
 
+After reading the YodoPinkMeter AVG, ask **Please improve this score to 95% using Michelangelo on master**. The assistant measures a fresh baseline over the current time selection, tries up to six adjustments, and reports the measured final score and whether it reached the target. An explicit command such as **Optimize Michelangelo on master using YodoPinkMeter=95..100** works without a prior reading.
+
 ### Ask for the score on the master
 
 Try **OK. Can you read the meter plugin score on the master track?** The assistant checks enabled master FX before answering. With multiple meters, specify the name or use **Read master meter FX 2**. A recognized numeric score parameter comes directly from REAPER and may hold its last value when stopped. Otherwise, stop playback so the assistant can calibrate a supported VST3 or Audio Unit meter on first use and measure the final master render. The report identifies the source. A default meter instance can differ from a customized instance or a meter placed before other effects.
