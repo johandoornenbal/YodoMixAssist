@@ -47,10 +47,12 @@ int main(int argc,char** argv) {
     effort->setSelectedId(1,sendNotificationSync);
     if(argc>1) {
         TextEditor* prompt=nullptr;
-        TextButton* preview=nullptr;
+        TextButton *run=nullptr, *rollback=nullptr, *preview=nullptr;
         TextButton* apply=nullptr;
         for(auto* c:ui->getChildren()) {
             if(auto* btn=dynamic_cast<TextButton*>(c)) {
+                if(btn->getButtonText()=="Run assistant") run=btn;
+                if(btn->getButtonText()=="Roll back") rollback=btn;
                 if(btn->getButtonText()=="Preview with Codex") preview=btn;
                 if(btn->getButtonText()=="Apply changes") apply=btn;
             }
@@ -58,7 +60,7 @@ int main(int argc,char** argv) {
                 { prompt=edit; edit->setText("Can you please balance the tracks?"); }
         }
         if(argc>2 && String(argv[2])=="--fixture") {
-            if(!preview || !apply || apply->isEnabled()) return 4;
+            if(!run || !rollback || !preview || !apply || apply->isEnabled()) return 4;
             if(!prompt) return 6;
             preview->onClick();
             for(int n=0;n<200 && !apply->isEnabled();++n) {

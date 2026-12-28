@@ -112,7 +112,7 @@ class MixEditor final : public AudioProcessorEditor, private Timer {
         mix.updateHostDisplay(AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
         if(plan.isObject()) reset();
     }
-    TextButton analyse{"Analyse tracks"};
+    TextButton analyse{"Analyse tracks"}, runRequest{"Run assistant"}, rollback{"Roll back"};
     bool includeAnalysis=false;
     TextButton scan{"Scan tracks"}, preview{"Preview with Codex"}, apply{"Apply changes"}, clear{"Clear"};
     ChildProcess helper;
@@ -166,29 +166,34 @@ public:
         prompt.setTextToShowWhenEmpty("Try: Lower the lead vocal by 1.5 dB and pan Guitar L 30% left.",sage);
         prompt.setBounds(30,174,602,86);
         report.setBounds(30,362,602,191);
-        for(auto* b : {&scan,&analyse,&preview,&apply,&clear}) {
+        for(auto* b : {&scan,&analyse,&preview,&apply,&clear,&runRequest,&rollback}) {
             addAndMakeVisible(b);
-            bool primary=b==&preview || b==&apply;
+            bool primary=b==&runRequest || b==&rollback;
             b->setColour(TextButton::buttonColourId,primary?gold:Colour(0xff404e45));
             b->setColour(TextButton::textColourOffId,primary?ink:cream);
         }
         scan.setBounds(30,273,135,36);
         analyse.setBounds(176,273,152,36);
-        preview.setBounds(339,273,293,36);
+        runRequest.setBounds(339,273,293,36);
+        preview.setBounds(141,567,164,36);
+        rollback.setBounds(471,567,161,36);
         clear.setBounds(30,567,100,36);
-        apply.setBounds(466,567,166,36);
+        apply.setBounds(316,567,144,36);
         addAndMakeVisible(left); addAndMakeVisible(right);
         left.setBounds(677,174,248,190);
         right.setBounds(677,379,248,190);
         scan.onClick=[this]{ includeAnalysis=false; send("scan"); };
         analyse.onClick=[this]{ send("analyse"); };
         prompt.onReturnKey=[this]{ if(prompt.getText().trim().isNotEmpty()) send("ask"); };
+        runRequest.onClick=[this]{ send("ask"); };
+        rollback.onClick=[this]{ send("rollback"); };
         preview.onClick=[this]{ send("preview"); };
         apply.onClick=[this]{ if(plan.isObject()) send("apply"); };
         clear.onClick=[this]{ includeAnalysis=false; prompt.clear(); reset(); };
         prompt.onTextChange=[this]{
             if(plan.isObject()) reset();
             preview.setEnabled(!busy && prompt.getText().trim().isNotEmpty());
+            runRequest.setEnabled(preview.isEnabled());
         };
         reset();
         startTimerHz(24);
@@ -199,7 +204,7 @@ public:
     }
     void reset() {
         plan=var();
-        show("READY","Stop REAPER and choose Analyse tracks for a local report.\n\nTry: Can you please balance the tracks?\nEnter runs requests and applies edits. Type roll back to revert. Shift + Enter adds a line. Apply is available after a preview proposes edits.");
+        show("READY","Stop REAPER and choose Analyse tracks for a local report.\n\nTry: Can you please balance the tracks?\nEnter runs requests and applies edits. Click Roll back to revert. Shift + Enter adds a line. Apply is available after a preview proposes edits.");
     }
     void show(String label,String text) {
         status=label;
@@ -212,6 +217,8 @@ public:
         analyse.setEnabled(!busy);
         clear.setEnabled(!busy);
         preview.setEnabled(!busy && prompt.getText().trim().isNotEmpty());
+        runRequest.setEnabled(preview.isEnabled());
+        rollback.setEnabled(!busy && folder.getChildFile("rollback.json").existsAsFile());
         apply.setEnabled(!busy && plan.isObject());
         repaint();
     }
@@ -246,6 +253,7 @@ public:
         }
         busy=true;
         show("WORKING",action=="analyse"?"Measuring post-fader audio locally. Keep REAPER stopped during the render dry run.":
+             action=="rollback"?"Checking the session and restoring the last changes...":
              action=="ask"?"Running request. Mix edits apply automatically. Keep REAPER stopped.":
              action=="preview"?"Preparing a preview. Balance requests measure audio first. Please keep this project open and stopped.":
              action=="apply"?"Checking the session and applying edits. Measured previews also run a second analysis...":"Reading REAPER tracks locally...");
@@ -303,7 +311,7 @@ public:
         label("LAST REQUEST    /    "+lastRun,30,614,894,15,cream);
         label("MIX INSTRUCTION",30,139,240,15,gold);
         label("ENTER   /   RUN + APPLY",401,139,231,13,sage,Justification::centredRight);
-        label("SESSION   /   PREVIEW",30,327,260,15,gold);
+        label("SESSION   /   REPORT",30,327,260,15,gold);
         label(status,390,327,242,14,sage,Justification::centredRight);
         label("MASTER   /   STEREO",677,139,248,15,gold,Justification::centred);
         label("SAMPLE PEAK     /     dBFS",676,575,250,13,sage,Justification::centred);

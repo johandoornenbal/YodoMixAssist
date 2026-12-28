@@ -69,7 +69,7 @@ class Session(unittest.TestCase):
     def test_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("assist.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json"):
+            for name in ("assist.py", "meters.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json"):
                 copy(ROOT / "companion" / name, root)
             fake = root / "codex"
             fake.write_text("""#!/bin/sh
@@ -112,7 +112,7 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
             if fixture:
                 folder=root/"Library/Application Support/YodoMixAssist"
                 folder.mkdir(parents=True)
-                for name in ("assist.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json", "codex"):
+                for name in ("assist.py", "meters.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json", "codex"):
                     copy(root/name,folder)
                 (folder/"venv").symlink_to(sys.prefix)
             guitar=dict(track,index=1,name="Guitar L",guid="B")
@@ -307,7 +307,7 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 track["pan"] = .4
                 self.assertIn("changed", run(action="ask", prompt="undo")["error"])
                 track["pan"] = -.3
-                result = run(action="ask", prompt="rollback")
+                result = run(action="rollback")
                 self.assertEqual(result.get("status"), "RESTORED", result)
                 self.assertAlmostEqual(track["volume_db"], -3.1234)
                 self.assertAlmostEqual(track["pan"], .12)

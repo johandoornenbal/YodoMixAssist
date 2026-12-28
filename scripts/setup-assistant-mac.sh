@@ -46,8 +46,8 @@ chmod 700 "$home"
 if [[ ! -x "$home/venv/bin/python" ]]; then
     "$uv_bin" venv --python 3.12 "$home/venv"
 fi
-"$uv_bin" pip install --python "$home/venv/bin/python" 'twelvetake-reaper-mcp==1.17.1'
-install -m 600 "$root/companion/intent.json" "$root/companion/assist.py" "$root/companion/schema.json" "$root/companion/fx_learning.py" "$root/companion/fx_schema.json" "$home/"
+"$uv_bin" pip install --python "$home/venv/bin/python" 'twelvetake-reaper-mcp==1.17.1' numpy Pillow pyobjc-framework-Vision
+install -m 600 "$root/companion/meters.py" "$root/companion/intent.json" "$root/companion/assist.py" "$root/companion/schema.json" "$root/companion/fx_learning.py" "$root/companion/fx_schema.json" "$home/"
 # Preserve the Node runtime for npm installations when REAPER starts from Finder.
 launcher="$(mktemp "$home/.codex.XXXXXX")"
 {

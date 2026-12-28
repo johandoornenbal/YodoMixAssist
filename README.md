@@ -4,6 +4,31 @@ A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the mast
 
 ![Editor with a simulated two-track preview](YodoMixAssist.png)
 
+## Run a meter-guided mix
+
+Use the full source build and companion installer below. The VST3-only download lacks the separate MeterProbe executable. Save the project, disable automation writes, stop REAPER and leave the mixer and project tab unchanged during a run. Insert your processor in the normal FX chain.
+
+1. Click **Run assistant** or press Enter with **Optimize Michelangelo on master using YodoPinkMeter=90**. The first request calibrates the reference reader automatically. For a numbered track try **Optimize Michelangelo on track 2 using YodoPinkMeter=88..93**. The objective always measures the final master output.
+2. Wait for the report. The assistant writes the actual REAPER FX controls and checks them by reading them back. It restores rejected trials automatically. Open the processor to see the retained knob positions, play the mix, tweak the settings or save a preset in REAPER. There is no acceptance step. **Preview with Codex** is optional for ordinary single moves and mixer requests.
+3. Click **Roll back** once to undo all retained edits from this run. Do this before tweaking the settings or making another assistant edit. The assistant refuses to overwrite a changed mixer or processor. If interrupted, inspect the settings and rollback report. REAPER undo history is the fallback for an unconfirmed write.
+
+**Read meter YodoPinkMeter** reports the reference AVG. **Remember: YodoPinkMeter=88..93** stores a target for **Optimize Michelangelo on master using YodoPinkMeter**. Explicit target values take precedence. Meter commands run locally. Only numeric target preferences enter this optimizer. General prose preferences continue to guide Codex requests.
+
+### Teach a third-party meter
+
+- Enter **Learn meter Airwindows Meter** using the actual installed VST3 bundle name without the extension. MeterProbe looks under the user and system Library/Audio/Plug-Ins/VST3 folders. Only use trusted plugins. A new process hosts a fresh default stereo effect for each signal without opening an audio output. Multi-plugin shells, instruments, AU-only plugins and non-stereo I/O are unsupported. This tests a copy of the meter at its defaults, so settings on an existing meter instance do not carry over.
+- Calibration uses silence, stepped 1 kHz levels, pink and white noise, isolated channels, inverted stereo, transients and repeat trials. The host samples exposed values every half second. It captures its own editor for local Apple Vision number recognition and changing bar detection. Allow macOS capture access if requested. Some native or GPU editors do not support snapshots.
+- Enter **Read meter Airwindows Meter** to see raw values by output ID. Consult the profile and example editor PNG under `~/Documents/REAPER Media/YodoMixAssist/Skills/Meters/`. For a missed indicator, try **Learn meter MyMeter bar 0.1 0.2 0.7 0.1** or **Learn meter MyMeter needle 0.2 0.2 0.6 0.5**. Replace the four numbers with left, top, width and height as fractions of the editor. Bars should fill rightward or upward. A needle needs a bottom-centre pivot and a plain background. Rerun calibration after an update or layout change.
+- Only a monotonic level response that passes a repeat and a held-out level check can guide third-party edits. Other readings are experimental. For example **Optimize Michelangelo on master using YodoPinkMeter=88..93, MyMeter:ocr0=-20..-16** uses a second learned output. Substitute a validated output ID. Third-party targets are equivalent sine input levels from −36 to −6 dBFS. They are neither LUFS nor a general calibration of all meter modes. The reader repeats each third-party measurement and rejects inconsistent results.
+
+### What gets measured and saved
+
+Each candidate uses a temporary stereo WAV of the first 30 seconds or the shorter project duration, with REAPER render postprocessing skipped. The WAV is removed when the measurement completes. Pick a representative opening section. MeterProbe computes the YodoPinkMeter AVG using the [pinned GPLv3 reference DSP](https://github.com/johandoornenbal/YodoPinkMeter/tree/bb4d573da34486693176a9608415e407470cb99f), fetched and checksum-verified by CMake. It does not poll the live window. Different playback intervals, settings or plugin versions can yield different scores.
+
+A run tries up to six 1% moves with a 3% limit per control. It reuses previous responses and retains moves only when combined distance improves by more than 0.25, no target gets worse, sample peaks stay below full scale, stereo correlation drops by at most 0.02 and crest factor drops by at most 0.5 dB versus baseline. These are sample-based checks. Listen before committing a preset. The requested score may be unreachable.
+
+The meter workflow stores processor observations under `YodoMixAssist/Skills/Processors/` in REAPER Media and appends run reports to `YodoMixAssist/Lessons.txt`. Existing preferences, single-move observations and the separate lesson log stay in their original locations. The rollback record stays local in Application Support and survives restarting REAPER.
+
 ## Run a request or teach a preference
 
 Update both the plugin and companion using the commands below. Save the project, stop playback, clear solos and disable automation writes before mix requests. Keep the same project open and unchanged until the request finishes.
@@ -13,7 +38,7 @@ Update both the plugin and companion using the commands below. Save the project,
 | What does LUFS mean? | Codex answers general questions without reading tracks or rendering audio. |
 | Remember: prefer gentle cuts and explain changes briefly | Saves guidance for later requests across projects. Use **show preferences** to review it or **forget preferences** to clear it. |
 | Balance the tracks | Measures the mix and applies validated changes immediately. Play the session to hear them. Click **Preview with Codex** instead of pressing Enter for manual review. |
-| Roll back | Restores the latest assistant edit, including all fader and pan moves in that request or one FX control. **Undo** and **revert** also work. |
+| Roll back | Restores the latest assistant edit, including all fader and pan moves in that request or all retained processor moves. **Undo** and **revert** also work. |
 | Learn all controls of Michelangelo on master | Runs temporary trials on eligible continuous controls. Each trial moves one control by 1% of its range, measures the output and restores it before continuing. |
 
 Codex classifies ordinary requests using your prompt and saved preferences before receiving session data. Classification can be wrong. Use Preview when unsure. Preferences guide the model and cannot change the companion's limits. A request to analyse the session runs a local report. A general question does not inherit measurements from the previous report.
@@ -94,7 +119,7 @@ bash scripts/build-sign-install-mac.sh
 bash scripts/setup-assistant-mac.sh
 ```
 
-The first script fetches JUCE 8.0.12, builds and tests the arm64 VST3, ad-hoc signs it, verifies the signature and installs it at `~/Library/Audio/Plug-Ins/VST3/YodoMixAssist.vst3`. The first build can take several minutes. As with AirConsoleR, you can pass `-DJUCE_PATH=/absolute/path/to/JUCE` or set YODOMIXASSIST_BUILD_DIR and YODOMIXASSIST_INSTALL_DIR. With a prebuilt extracted GitHub Actions bundle, replace the first command with `bash scripts/build-sign-install-mac.sh --install-only "/path/to/YodoMixAssist.vst3"`. You still need the companion setup script and companion folder.
+The first script fetches JUCE 8.0.12, builds and tests the arm64 VST3, ad-hoc signs it, verifies the signature and installs it at `~/Library/Audio/Plug-Ins/VST3/YodoMixAssist.vst3`. The first build can take several minutes. As with AirConsoleR, you can pass `-DJUCE_PATH=/absolute/path/to/JUCE` or set YODOMIXASSIST_BUILD_DIR and YODOMIXASSIST_INSTALL_DIR. For plugin-only use without MeterProbe, with a prebuilt extracted GitHub Actions bundle, replace the first command with `bash scripts/build-sign-install-mac.sh --install-only "/path/to/YodoMixAssist.vst3"`. You still need the companion setup script and companion folder.
 
 The second script creates a private Python 3.12 environment under `~/Library/Application Support/YodoMixAssist`, installs TwelveTake REAPER MCP 1.17.1 and its REAPER bridge and analyzer, and enables the bridge at startup through a marked block in REAPER's Scripts/__startup.lua. Back up any existing custom startup script first. The bridge is a local automation interface shared with other local clients. Only use trusted scripts and MCP clients.
 

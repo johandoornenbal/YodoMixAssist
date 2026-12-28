@@ -271,7 +271,7 @@ async def confirm(call, fx, changed=None, target=None):
     return now
 
 
-async def apply(plan, call, remeasure, verify_session, heading, checkpoint, restoring=False):
+async def apply(plan, call, remeasure, verify_session, heading, checkpoint, restoring=False, *, trial=False):
     fx,index = plan["fx"],plan["parameter"]
     i = fx["track_index"]
     check(type(i) is int and -1<=i<len(plan["state"]["tracks"]), "Invalid track.")
@@ -306,6 +306,8 @@ async def apply(plan, call, remeasure, verify_session, heading, checkpoint, rest
         raise RuntimeError(f"FX write unconfirmed. Inspect REAPER and Undo before retrying. {exc}") from exc
     if restoring:
         return dict(status="RESTORED")
+    if trial:
+        return now
     recorded = False
     text = (f"{heading}\n{location(i)} FX {fx['fx_index']+1} / {fx['name']} / {p['name']}\n"
             f"Verified {p.get('display','')} → {now['params'][index].get('display','')} "

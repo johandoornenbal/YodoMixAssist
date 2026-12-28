@@ -336,6 +336,10 @@ async def dispatch(request, call, planner):
         return dict(status="SAVED", text=f"{len(rules)} preferences saved in {PREFERENCES}")
     if prompt.lower() == "show preferences":
         return dict(status="PREFERENCES", text="\n".join(preferences()) or "No preferences saved.")
+    import meters
+    answer = await meters.command(sys.modules[__name__], call, prompt, action)
+    if answer is not None:
+        return answer
     if is_sweep(prompt):
         require(action == "ask", "Press Enter to measure controls with temporary edits.")
         return await learn_all(prompt, call)
@@ -363,6 +367,10 @@ async def rollback(call):
     record = json.loads(UNDO.read_text())
     state = await snapshot(call)
     require(same_session(state, record["state"]), "Project or mixer changed. Rollback stopped.")
+    if "steps" in record:
+        import meters
+        await meters.restore(sys.modules[__name__], call, record, len(record["steps"]))
+        return dict(status="RESTORED", text="Rolled back the entire optimization.")
     await handle(dict(action="apply", plan=record), call, restoring=True)
     UNDO.unlink()
     return dict(status="RESTORED", text="Rolled back the last assistant change.\n"+state["project"])
@@ -537,12 +545,14 @@ async def main(request):
         await session.initialize()
 
         async def call(tool, **args):
-            response = await asyncio.wait_for(session.call_tool(tool, args), 615 if tool in ("measure_tracks","measure_loudness","measure_spectrum") else 20)
+            response = await asyncio.wait_for(session.call_tool(tool, args), 615 if tool in ("measure_tracks","measure_loudness","measure_spectrum","render_project") else 20)
             require(not response.isError, "MCP failed on "+tool+". Check the REAPER bridge.")
             data = response.structuredContent or json.loads(response.content[0].text)
             require(data.get("ok"), str(data.get("error", "REAPER bridge did not respond."))[:300])
             return data
 
+        if request["action"] == "rollback":
+            return await rollback(call)
         if request["action"] not in ("preview", "ask"):
             return await handle(request,call)
         args = options(request)

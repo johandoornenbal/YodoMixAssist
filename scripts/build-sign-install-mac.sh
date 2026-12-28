@@ -41,6 +41,10 @@ if [[ "$install_only" == false ]]; then
         -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 "$@"
     cmake --build "$build_dir" --config Release --parallel 3
     ctest --test-dir "$build_dir" -C Release --output-on-failure
+    probe="$build_dir/MeterProbe_artefacts/Release/MeterProbe"
+    codesign --force --sign - "$probe"
+    mkdir -p "$HOME/Library/Application Support/YodoMixAssist"
+    install -m 700 "$probe" "$HOME/Library/Application Support/YodoMixAssist/MeterProbe"
     bundle="$build_dir/YodoMixAssist_artefacts/Release/VST3/YodoMixAssist.vst3"
 fi
 [[ -d "$bundle/Contents" ]] || { echo "VST3 bundle not found: $bundle" >&2; exit 1; }

@@ -47,3 +47,19 @@ if(BUILD_TESTING)
   target_link_libraries(MixChecks PRIVATE YodoMixAssist)
   add_test(NAME controls_state_audio COMMAND MixChecks)
 endif()
+
+# Separate process. No third-party code runs in the mix assistant's audio callback.
+option(BUILD_METER_PROBE "Build offline VST3 meter host" ON)
+if(BUILD_METER_PROBE)
+  set(pink_header "${CMAKE_BINARY_DIR}/pink/MeterDSP.h")
+  file(DOWNLOAD
+    https://raw.githubusercontent.com/johandoornenbal/YodoPinkMeter/bb4d573da34486693176a9608415e407470cb99f/Source/MeterDSP.h
+    "${pink_header}" TLS_VERIFY ON
+    EXPECTED_HASH SHA256=5acc4adbf0b18dc84ba1e4e1ea25ba4f8b67d840924077dc1ad5ecec26b8e749)
+  juce_add_console_app(MeterProbe PRODUCT_NAME MeterProbe)
+  target_sources(MeterProbe PRIVATE Source/MeterProbe.cpp)
+  target_include_directories(MeterProbe PRIVATE "${CMAKE_BINARY_DIR}/pink")
+  target_compile_definitions(MeterProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+  target_link_libraries(MeterProbe PRIVATE juce::juce_audio_processors juce::juce_audio_formats)
+endif()
