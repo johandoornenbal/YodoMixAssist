@@ -380,6 +380,59 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
         await assist.rollback(self.bridge)
         self.assertEqual(self.values, [0.5, 0.5])
 
+    async def test_reference_capture_match_and_reuse(self):
+        import reference_eq as eq
+
+        writes = []
+        active_project = "Reference session"
+
+        async def bridge(tool, **kw):
+            if tool == "get_project_name":
+                return dict(name=active_project)
+            if tool == "get_all_tracks":
+                rows = (await self.bridge(tool))["tracks"]
+                rows[0]["fx_names"] = [self.name]
+                return dict(tracks=rows)
+            if tool == "get_time_selection":
+                return dict(ret=[12, 24])
+            if tool == "measure_tracks":
+                self.assertEqual(kw, dict(track_indices=[0], spectrum=True, start_time=12, end_time=24))
+                color = 0 if active_project == "Reference session" else 7 - (0.5 - self.values[1]) * 300
+                return dict(
+                    tracks=[
+                        dict(
+                            track_index=0,
+                            sample_peak_dbfs=-5,
+                            rms_dbfs=-19,
+                            correlation=None,
+                            bands=[
+                                dict(hz=int(b), dbfs=-30 + color * (j - 3)) for j, b in enumerate(eq.BANDS)
+                            ],
+                        )
+                    ]
+                )
+            if tool == "track_fx_set_param":
+                writes.append((kw["param_index"], kw["value"]))
+            return await self.bridge(tool, **kw)
+
+        capture = dict(action="capture_reference", reference="Lead Vocal", track=1)
+        match = dict(capture, action="match_reference", processor="Michelangelo")
+        with patch.object(eq, "REFERENCES", m.ROOT / "references"):
+            await eq.handle(assist, capture, bridge)
+            self.assertEqual(
+                (await eq.handle(assist, dict(action="list_references"), None))["references"], ["lead vocal"]
+            )
+            active_project = "Target session"
+            result = await eq.handle(assist, match, bridge)
+            self.assertIn("Final tonal distance", result["text"])
+            self.assertEqual(result["status"], "APPLIED")
+            self.assertTrue(any("shape_delta" in file.read_text() for file in m.PROCESSORS.glob("*.json")))
+            await assist.rollback(bridge)
+            self.assertEqual(self.values, [0.5, 0.5])
+            writes.clear()
+            await eq.handle(assist, match, bridge)
+            self.assertEqual(writes[0], (1, 0.49))
+
     async def test_group_undo(self):
         result = await self.run_trial()
         self.assertIn("reverted", result["text"])

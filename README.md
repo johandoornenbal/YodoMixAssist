@@ -1,8 +1,39 @@
 # YodoMixAssist 0.3
 
-A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the master FX chain. It displays the passing signal and lets you preview and apply track fader, pan and named plugin changes using Codex with ChatGPT sign-in.
+YodoMixAssist is a standalone macOS app that reads and adjusts your open REAPER project. It includes local reference EQ matching and a Codex-powered assistant for general mix requests.
 
-![Editor with a simulated two-track preview](YodoMixAssist.png)
+## Install the standalone app
+
+You need Apple Silicon macOS, REAPER, Xcode Command Line Tools, CMake, uv and the Codex CLI. Install the command-line tools if needed with `xcode-select --install`. Install CMake and uv with `brew install cmake uv`, and install Codex with `brew install --cask codex` if you do not already have it. Run `codex login` for the Assistant tab.
+
+On a first install, clone the repository and enter it:
+
+```bash
+git clone https://github.com/johandoornenbal/YodoMixAssist.git
+cd YodoMixAssist
+```
+
+For an existing checkout, run `git pull --ff-only`. Open REAPER once to create its configuration folders, then quit it. Close any running YodoMixAssist window and run:
+
+```bash
+bash scripts/install-standalone-mac.sh
+```
+
+The installer builds MeterProbe, installs the companion and REAPER bridge, and creates `~/Applications/YodoMixAssist.app`. Open REAPER with your project, then double-click the app in your home Applications folder. Use **Scan REAPER** to check the connection.
+
+**You can remove the YodoMixAssist VST from your projects.** The app connects through the REAPER bridge, which starts with REAPER. Leave Michelangelo or the EQ you want to control installed and inserted on the target track. The older VST interface is still available for existing installations. The standalone installer builds only the offline meter host and skips installing the VST.
+
+## Match a vocal reference
+
+1. Open the project with the reference vocal, stop playback, clear solos and choose a representative time selection. In **Reference EQ**, enter a reference name and the source track number shown by **Scan REAPER**. Click **Capture reference**.
+2. Select the target passage. You can open a different project after capture and use the same reference. Select the saved reference, enter the target track number and the name of its inserted EQ, then click **Match reference**. If the track has two instances, add the slot to the plugin name, such as **Michelangelo FX 2**.
+3. Listen to the result. The report shows the measured tonal distance before and after the trials. The retained settings are visible in REAPER. **Roll back last edit** restores the whole run if the project and controls still match.
+
+The companion measures each track after its FX and fader, and compares level-normalized octave balance from 125 Hz to 8 kHz. Time selections control the passage measured. EQ changes apply to the entire track. Use comparable, audible passages and disable automation writes while the assistant runs.
+
+Saved profiles contain the measured spectrum and source project, track and time range. They live under `~/Documents/REAPER Media/YodoMixAssist/References/`. You can capture a profile from another project by opening it in REAPER first. Reference capture and matching run locally without Codex calls.
+
+Matching tries up to six small moves on eligible continuous EQ controls. The app records the measured response of each trial, including rejected trials, under `Skills/Processors/` in the same folder. It uses those per-band responses at nearby settings to rank moves on later tasks with that EQ. When you switch EQs, the saved reference carries over and the assistant starts collecting responses for the new plugin. These are measurements from real sessions, so the assistant rechecks every move against the current audio. Matching aims for broad tonal similarity and reports the result when it reaches the distance threshold or runs out of trials.
 
 ## Analyse a time selection
 
@@ -14,7 +45,7 @@ Clear the selection to restore whole-project track and FX analysis and the first
 
 ## Run a meter-guided mix
 
-Use the full source build and companion installer below. The VST3-only download lacks the separate MeterProbe executable. Save the project, disable automation writes, stop REAPER and leave the mixer and project tab unchanged during a run. Insert your processor in the normal FX chain.
+Use the standalone installer above to install MeterProbe and the companion. Save the project, disable automation writes, stop REAPER and leave the mixer and project tab unchanged during a run. Insert your processor in the normal FX chain.
 
 1. Click **Run assistant** or press Enter with **Optimize Michelangelo on master using YodoPinkMeter=90**. The first request calibrates the reference reader automatically. For a numbered track try **Optimize Michelangelo on track 2 using YodoPinkMeter=88..93**. The objective always measures the final master output.
 2. Wait for the report. The assistant writes the actual REAPER FX controls and checks them by reading them back. It restores rejected trials automatically. Open the processor to see the retained knob positions, play the mix, tweak the settings or save a preset in REAPER. There is no acceptance step. **Preview with Codex** is optional for ordinary single moves and mixer requests.
@@ -66,13 +97,7 @@ The companion keeps one rollback record across projects in its application suppo
 
 ## Choose a Codex model
 
-Version 0.3 needs both the VST3 and companion update. Quit REAPER and run these commands from your checkout.
-
-```bash
-git pull --ff-only
-bash scripts/build-sign-install-mac.sh
-bash scripts/setup-assistant-mac.sh
-```
+In the standalone app, open **Assistant** and choose a Codex model and reasoning effort. These settings are stored for the app. Reference EQ uses local measurements without model calls. The following settings also apply to the legacy VST interface.
 
 - **Model** starts at CLI default. Pick a model or type a model ID and press Return. The installer reads the installed Codex CLI catalog and falls back to its bundled list if needed. Availability depends on your account. Refresh the list after updating Codex by rerunning the companion installer and reopening the editor.
 - **Reasoning** offers Default and the supported choices among Low, Medium, High and Extra High. For an unknown model the CLI validates support. Default leaves the effort unset. Higher effort may take longer.
@@ -98,7 +123,7 @@ Only enabled, online track FX with up to 256 controls are inspected. Apply requi
 
 The companion stores measurements in `~/Documents/REAPER Media/YodoMixAssist Skills.json` and preferences in `YodoMixAssist Preferences.json` beside the lesson log. If the skills file is absent, it imports the old `~/Library/Application Support/YodoMixAssist/fx-observations.json` history on the next save. To clear measurements, replace the skills file contents with `[]` while REAPER is closed. A named FX preview sends Codex the instruction, track label, plugin name, parameter labels and values, numerical measurements each measured control’s latest response and up to 12 detailed matching observations. Raw audio and plugin state chunks stay out of the prompt.
 
-## REAPER setup
+## REAPER setup for the legacy VST
 
 Open REAPER, rescan if the **Analyse tracks** button is missing, and enable **Send all keyboard input to plug-in** in the FX list if REAPER takes your keystrokes.
 
@@ -114,7 +139,7 @@ Open REAPER, rescan if the **Analyse tracks** button is missing, and enable **Se
 
 **Apply changes** stays disabled for reports, advice, unchanged values and incomplete previews. Look for **REVIEW** and concrete targets before applying. If a track is silent, check the media, mute state and routing. A balance request needs usable LUFS readings.
 
-## Install on your Mac
+## Optional legacy VST installation
 
 1. Open REAPER once so it creates its configuration folders, then quit it. Use a standard REAPER installation and a native Apple Silicon Terminal. Install [Homebrew](https://brew.sh) if needed. If Xcode Command Line Tools are missing, run `xcode-select --install` and finish the installer.
 2. Unzip the source download. In Terminal type `cd ` with a space, drag the extracted YodoMixAssist folder into Terminal and press Return. You should see CMakeLists.txt when you run `ls`.
@@ -140,7 +165,7 @@ The first script fetches JUCE 8.0.12, builds and tests the arm64 VST3, ad-hoc si
 
 The second script creates a private Python 3.12 environment under `~/Library/Application Support/YodoMixAssist`, installs TwelveTake REAPER MCP 1.17.1 and its REAPER bridge and analyzer, and enables the bridge at startup through a marked block in REAPER's Scripts/__startup.lua. Back up any existing custom startup script first. The bridge is a local automation interface shared with other local clients. Only use trusted scripts and MCP clients.
 
-## First session
+## First session with the legacy VST
 
 1. Launch REAPER. Make a **test project** with two tracks named **Lead Vocal** and **Guitar L**, initially at 0 dB and centred. Save it. Keep this project active and transport stopped. Use normal stereo balance and disable automation writes.
 2. From the same Terminal directory, run the read-only connection check.

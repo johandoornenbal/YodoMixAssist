@@ -517,14 +517,18 @@ def losses(targets, reading):
     return [max(t["low"] - v, v - t["high"], 0) for t, v in zip(targets, reading["values"])]
 
 
-def better(targets, current, candidate, baseline):
+def better(targets, current, candidate, baseline, *, minimum_improvement=0.25):
     old, new = losses(targets, current), losses(targets, candidate)
+    correlation = baseline["correlation"]
+    preserves_stereo = correlation is None or (
+        candidate["correlation"] is not None and candidate["correlation"] >= correlation - 0.02
+    )
     return (
         candidate["peak"] < 1
-        and candidate["correlation"] >= baseline["correlation"] - 0.02
+        and preserves_stereo
         and candidate["crest"] >= baseline["crest"] - 0.5
         and all(a <= b for a, b in zip(new, old))
-        and sum(old) - sum(new) > 0.25
+        and sum(old) - sum(new) > minimum_improvement
     )
 
 
@@ -539,7 +543,7 @@ async def restore(api, call, record, count):
             api.UNDO.unlink()
 
 
-async def optimize(api, call, state, processor, targets, *, planner=None, prompt=""):
+async def optimize(api, call, state, processor, targets, *, planner=None, prompt="", match=None):
     fx.check(not any(t["soloed"] for t in state["tracks"]), "Clear solos first.")
     plugin = await fx.discover(processor, state["tracks"], state["master"], call)
     fx.check(
@@ -560,14 +564,23 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
             before, after = obs["before"].get("pink_estimate"), obs["after"].get("pink_estimate")
             if fx.finite(before) and fx.finite(after):
                 hints[obs["parameter"]] = (after - before) * (obs["end"] - obs["start"])
-    controls = [p for p in plugin["params"] if fx.editable(p)]
+    eligible = match.eligible if match else fx.editable
+    controls = [p for p in plugin["params"] if eligible(p)]
     fx.check(controls, "No continuous processor controls.")
-    baseline = current = await render(api, call, state, targets)
+
+    async def observe():
+        if match:
+            return await match.observe(api, call, state)
+        return await render(api, call, state, targets)
+
+    baseline = current = await observe()
     await fx.confirm(call, plugin)
     record = dict(state=state, steps=[])
     prior = json.loads(api.UNDO.read_text()) if api.UNDO.exists() else None
-    span = api.range_label(state) or "First 30 s or shorter"
+    span = api.range_label(state) or ("Whole track" if match else "First 30 s or shorter")
     lines = [f"{span} / {names}", f"Start {current['values']}"]
+    if match:
+        lines = [f"{span} / Reference EQ", f"Starting tonal distance {current['values'][0]:.2f} dB RMS"]
     attempted = set()
     origin = [p["normalized"] for p in plugin["params"]]
 
@@ -588,7 +601,7 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
         choices = []
         for p in plugin["params"]:
             i = p["index"]
-            if not fx.editable(p):
+            if not eligible(p):
                 continue
             for delta in (0.01, -0.01):
                 end = round(p["normalized"] + delta, 6)
@@ -598,7 +611,7 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                 # measurements always determine whether the move is retained.
                 rank = 0
                 tie = hints.get(i, 0) * delta
-                for item in reversed(history):
+                for item in reversed(history) if not match else ():
                     if item["meters"] == names and item["parameter"] == i:
                         predicted = [
                             v + (b - a) * delta / item["delta"]
@@ -608,6 +621,8 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                         ]
                         rank = sum(losses(targets, current)) - sum(losses(targets, dict(values=predicted)))
                         break
+                if match:
+                    rank = match.rank(current, history, i, delta, p["normalized"])
                 choices.append((rank, tie, i, delta))
         if not choices:
             stop_reason = "No eligible moves remain."
@@ -653,9 +668,11 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
         updated = await fx.apply(plan, call, None, verify, "", checkpoint, trial=True)
         keep = False
         try:
-            candidate = await render(api, call, state, targets)
+            candidate = await observe()
             await fx.confirm(call, updated)
-            accepted = better(targets, current, candidate, baseline)
+            accepted = better(
+                targets, current, candidate, baseline, minimum_improvement=0.05 if match else 0.25
+            )
             control = plugin["params"][i]["name"]
             history.append(
                 dict(
@@ -669,6 +686,11 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                     accepted=accepted,
                 )
             )
+            if match:
+                history[-1].update(
+                    position=plugin["params"][i]["normalized"],
+                    shape_delta={b: candidate["shape"][b] - value for b, value in current["shape"].items()},
+                )
             trials.append(history[-1])
             fx.save(path, history)
             lines.append(
@@ -683,7 +705,10 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                 await restore(api, call, record, 1)
                 if not record["steps"] and prior:
                     fx.save(api.UNDO, prior)
-    lines.append(f"Final {current['values']}")
+    if match:
+        lines.append(f"Final tonal distance {current['values'][0]:.2f} dB RMS")
+    else:
+        lines.append(f"Final {current['values']}")
     lines.append(
         "Target reached." if not any(losses(targets, current)) else "Target still unmet. " + stop_reason
     )

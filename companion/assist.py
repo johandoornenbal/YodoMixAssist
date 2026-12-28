@@ -585,6 +585,9 @@ async def handle(request, call, planner=propose, restoring=False):
 
 
 async def main(request):
+    if request["action"] == "list_references":
+        import reference_eq
+        return await reference_eq.handle(sys.modules[__name__], request, None)
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     params = StdioServerParameters(command=str(SERVER), env=dict(os.environ))
@@ -598,6 +601,9 @@ async def main(request):
             require(data.get("ok"), str(data.get("error", "REAPER bridge did not respond."))[:300])
             return data
 
+        if request["action"] in ("capture_reference", "match_reference"):
+            import reference_eq
+            return await reference_eq.handle(sys.modules[__name__], request, call)
         if request["action"] == "rollback":
             return await rollback(call)
         if request["action"] not in ("preview", "ask"):
@@ -623,7 +629,7 @@ if __name__ == "__main__":
             # A full sweep can span many renders. Keep each bridge timeout,
             # without cancelling a trial between its write and restore.
             sweep = request.get("action") == "ask" and is_sweep(request.get("prompt", ""))
-            result = asyncio.run(asyncio.wait_for(main(request), None if sweep else 1650))
+            result = asyncio.run(asyncio.wait_for(main(request), None if sweep or request.get("action") == "match_reference" else 1650))
     except Exception as error:
         while isinstance(error, BaseExceptionGroup):
             error = error.exceptions[0]
