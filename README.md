@@ -25,6 +25,8 @@ If an earlier install exits with a Qt import error mentioning `_os_sync_wait_on_
 
 **You can remove the YodoMixAssist VST from your projects.** The app connects through the REAPER bridge, which starts with REAPER. Leave Michelangelo or the EQ you want to control installed and inserted on the target track. The older VST interface is still available for existing installations. The standalone installer builds only the offline meter host and skips installing the VST.
 
+In **Assistant**, write multiline instructions and click **Run assistant** or press **Command–Return**. Drag the divider to give the instructions or session report more room.
+
 ## Match a vocal reference
 
 1. Open the project with the reference vocal, stop playback, clear solos and choose a representative time selection. In **Reference EQ**, enter a reference name and the source track number shown by **Scan REAPER**. Click **Capture reference**.
