@@ -1,6 +1,6 @@
 # YodoMixAssist 0.3
 
-YodoMixAssist is a standalone macOS app that reads and adjusts your open REAPER project. It includes local reference EQ matching and a Codex-powered assistant for general mix requests.
+YodoMixAssist is a native JUCE macOS app that reads and adjusts your open REAPER project. It includes local reference EQ matching and a Codex-powered assistant for general mix requests.
 
 ## Install the standalone app
 
@@ -21,9 +21,9 @@ bash scripts/install-standalone-mac.sh
 
 The installer builds MeterProbe, installs the companion and REAPER bridge, and creates `~/Applications/YodoMixAssist.app`. Open REAPER with your project, then double-click the app in your home Applications folder. Use **Scan REAPER** to check the connection.
 
-If an earlier install exits with a Qt import error mentioning `_os_sync_wait_on_address`, pull the latest changes and run `bash scripts/setup-assistant-mac.sh` with REAPER closed. This replaces the incompatible Qt dependency in the existing app environment.
+If an earlier install exits with a Qt import error mentioning `_os_sync_wait_on_address`, pull the latest changes and run `bash scripts/install-standalone-mac.sh` with REAPER closed. The standalone installer replaces the older Qt app with the native JUCE build.
 
-**You can remove the YodoMixAssist VST from your projects.** The app connects through the REAPER bridge, which starts with REAPER. Leave Michelangelo or the EQ you want to control installed and inserted on the target track. The older VST interface is still available for existing installations. The standalone installer builds only the offline meter host and skips installing the VST.
+**You can remove the YodoMixAssist VST from your projects.** The app connects through the REAPER bridge, which starts with REAPER. Leave Michelangelo or the EQ you want to control installed and inserted on the target track. The older VST interface is still available for existing installations. The standalone installer builds the native app and offline meter host.
 
 In **Assistant**, write multiline instructions and click **Run assistant** or press **Command–Return**. Drag the divider to give the instructions or session report more room.
 

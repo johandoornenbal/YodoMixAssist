@@ -63,3 +63,11 @@ if(BUILD_METER_PROBE)
     JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1)
   target_link_libraries(MeterProbe PRIVATE juce::juce_audio_processors juce::juce_audio_formats)
 endif()
+
+juce_add_gui_app(YodoMixAssistDesktop
+  PRODUCT_NAME "YodoMixAssist"
+  COMPANY_NAME "Doornenbal Audio"
+  BUNDLE_ID "nl.doornenbal.audio.YodoMixAssistDesktop")
+target_sources(YodoMixAssistDesktop PRIVATE Source/Desktop.cpp)
+target_compile_definitions(YodoMixAssistDesktop PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(YodoMixAssistDesktop PRIVATE juce::juce_gui_basics)

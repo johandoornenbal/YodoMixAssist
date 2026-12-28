@@ -47,13 +47,7 @@ if [[ ! -x "$home/venv/bin/python" ]]; then
     "$uv_bin" venv --python 3.12 "$home/venv"
 fi
 "$uv_bin" pip install --python "$home/venv/bin/python" 'twelvetake-reaper-mcp==1.17.1' numpy Pillow pyobjc-framework-Vision
-# Newer Qt builds can require macOS 14.4 symbols even on older Apple Silicon Macs.
-"$uv_bin" pip install --python "$home/venv/bin/python" 'PySide6-Essentials==6.8.3'
-if ! "$home/venv/bin/python" -c 'from PySide6 import QtCore, QtWidgets'; then
-    echo "YodoMixAssist cannot load Qt on macOS $(sw_vers -productVersion). See the import error above." >&2
-    exit 1
-fi
-install -m 600 "$root/companion/reference_eq.py" "$root/companion/desktop.py" "$root/companion/meters.py" "$root/companion/intent.json" "$root/companion/assist.py" "$root/companion/schema.json" "$root/companion/fx_learning.py" "$root/companion/fx_schema.json" "$home/"
+install -m 600 "$root/companion/reference_eq.py" "$root/companion/meters.py" "$root/companion/intent.json" "$root/companion/assist.py" "$root/companion/schema.json" "$root/companion/fx_learning.py" "$root/companion/fx_schema.json" "$home/"
 # Preserve the Node runtime for npm installations when REAPER starts from Finder.
 launcher="$(mktemp "$home/.codex.XXXXXX")"
 {
