@@ -13,6 +13,23 @@ import meters as m
 
 
 class Calibration(unittest.TestCase):
+    def test_audio_unit_bundle(self):
+        with tempfile.TemporaryDirectory() as work:
+            au = Path(work) / "Meter.component"
+            binary = au / "Contents/MacOS/Meter"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"fixture")
+            with patch.object(m, "installed_bundles", return_value=[au]):
+                with self.assertRaisesRegex(ValueError, "No matching"):
+                    m.bundle("Airwindows Meter")
+                (au / "Contents/Info.plist").write_bytes(
+                    m.plistlib.dumps({"CFBundleIdentifier": "com.airwindows.Meter"})
+                )
+                self.assertEqual(m.bundle("Airwindows Meter")[0], str(au))
+            with patch.object(m, "installed_bundles", return_value=[Path(work) / "Airwindows Meter.vst"]):
+                with self.assertRaisesRegex(ValueError, "Only VST2"):
+                    m.bundle("Airwindows Meter")
+
     def test_scale(self):
         series = {str(n): n + 4 for n in (-36, -24, -18, -15, -12, -6)}
         field = m.evaluate(dict(series, repeat=-14))
@@ -238,7 +255,7 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(m.master_question("What does the master meter score mean?"))
 
     async def test_airwindows_learn_and_reuse(self):
-        self.name = "VST3: Airwindows Meter (Test)"
+        self.name = "Airwindows Meter"
 
         def create(name):
             self.assertEqual(name, "Airwindows Meter")
@@ -272,6 +289,46 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIn("87", answer["text"])
             self.assertNotIn("bar0", answer["text"])
+            learn.assert_called_once()
+
+    async def test_learn_then_selection_without_vst3_prefix(self):
+        self.name = "AU: Airwindows: Meter"
+
+        async def bridge(tool, **kw):
+            if tool == "get_time_selection":
+                return dict(ret=[5, 12])
+            return await self.bridge(tool, **kw)
+
+        def create(name, region=None):
+            profile = dict(
+                name=name,
+                method="Audio Unit + editor",
+                stamp="v1",
+                parameters={},
+                anchors={},
+                outputs={"ocr0": {"confidence": "experimental"}},
+            )
+            m.fx.save(m.METERS / (m.slug(name) + ".json"), profile)
+            return profile
+
+        with (
+            patch.object(m, "METERS", m.ROOT / "meters"),
+            patch.object(m, "learn", side_effect=create) as learn,
+            patch.object(m, "bundle", return_value=("Meter.component", "v1")),
+            patch.object(m, "render") as render,
+        ):
+            render.return_value = dict(values=[dict(ocr0=84)], seconds=7)
+            result = await m.command(assist, bridge, "Learn meter Airwindows Meter", "ask")
+            self.assertIn("airwindowsmeter.json", result["text"])
+            for name in ("Airwindows Meter", "AU: Airwindows: Meter", "VST: Meter (airwindows)"):
+                self.name = name
+                answer = await assist.dispatch(
+                    dict(action="ask", prompt="Give me the airwindows meter score for the timeselection."),
+                    bridge,
+                    None,
+                )
+                self.assertIn("84", answer["text"])
+                self.assertIn("5.000–12.000", answer["text"])
             learn.assert_called_once()
 
     async def test_group_undo(self):

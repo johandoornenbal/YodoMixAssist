@@ -1,9 +1,10 @@
-"""Offline meter discovery. Only explicitly named local VST3 bundles are loaded."""
+"""Offline meter discovery. Local VST3 and macOS Audio Unit bundles."""
 
 import hashlib
 import io
 import json
 import math
+import plistlib
 from pathlib import Path
 import re
 import subprocess
@@ -27,15 +28,48 @@ def slug(name):
     return key
 
 
+def installed_bundles():
+    for folder, suffix in (("VST3", ".vst3"), ("Components", ".component"), ("VST", ".vst")):
+        for root in (Path.home() / "Library", Path("/Library")):
+            yield from (root / "Audio/Plug-Ins" / folder).rglob("*" + suffix)
+
+
+def matches_bundle(path, key):
+    stem = "".join(fx.words(path.stem))
+    if stem == key:
+        return True
+    if key != "airwindowsmeter" or stem != "meter":
+        return False
+    # A generic Meter.component may belong to another vendor.
+    try:
+        with (path / "Contents/Info.plist").open("rb") as source:
+            info = plistlib.load(source)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return False
+    return "airwindows" in str(info.get("CFBundleIdentifier", "")).casefold() or any(
+        "airwindows" in str(component.get("name", "")).casefold()
+        for component in info.get("AudioComponents", [])
+        if isinstance(component, dict)
+    )
+
+
 def bundle(name):
     key = slug(name)
     if key == slug(PINK):
         return "pink", "bb4d573"
-    roots = [Path.home() / "Library", Path("/Library")]
-    paths = [
-        p for root in roots for p in (root / "Audio/Plug-Ins/VST3").rglob("*.vst3") if slug(p.stem) == key
-    ]
-    fx.check(len(paths) == 1, f"Need one installed VST3 named {name}. Use its exact bundle name.")
+    found = [p for p in installed_bundles() if matches_bundle(p, key)]
+    paths = [p for p in found if p.suffix == ".vst3"] or [p for p in found if p.suffix == ".component"]
+    if not paths:
+        if found:
+            raise ValueError(
+                f"Only VST2 found for {name}: {found[0]}. MeterProbe needs the Audio Unit or VST3 version."
+            )
+        raise ValueError(
+            f"No matching {name} bundle in the user or system Audio/Plug-Ins/VST3 or Components folders. Check the installed filename and format."
+        )
+    fx.check(
+        len(paths) == 1, "Multiple matching meter bundles. Resolve duplicates: " + " / ".join(map(str, paths))
+    )
     binary = paths[0] / "Contents/MacOS"
     stamp = hashlib.sha256()
     for path in sorted(binary.iterdir()):
@@ -319,7 +353,10 @@ def learn(name, region=None):
         parameters=metadata,
         outputs=outputs,
         traces=traces,
-        method="reference DSP" if plugin == "pink" else "VST3 + editor",
+        bundle_path=plugin,
+        method="reference DSP"
+        if plugin == "pink"
+        else ("Audio Unit + editor" if plugin.endswith(".component") else "VST3 + editor"),
         version=sample.get("version", stamp),
         calibration_seconds=2,
     )
@@ -349,13 +386,16 @@ def read(profile, plugin, audio, seconds):
 
 def describe(profile):
     lines = [profile["name"] + " / " + profile["method"]]
+    if profile.get("bundle_path") and profile["bundle_path"] != "pink":
+        lines.append(profile["bundle_path"])
+    lines.append("Profile: " + str(METERS / (slug(profile["name"]) + ".json")))
     for key, result in profile["outputs"].items():
         label = profile["parameters"].get(key, {}).get("label", "")
         if key in profile["anchors"]:
             x, y, _ = profile["anchors"][key]
             label = f"editor x={x:.2f} y={y:.2f}"
         lines.append(f"{key} {label} — {result['confidence']}")
-    if len(lines) == 1:
+    if not profile["outputs"]:
         lines.append(
             "No repeatable output detected. Try selecting a bar or needle in the saved editor image."
         )
@@ -641,7 +681,7 @@ def master_question(prompt):
     return bool(
         re.fullmatch(
             r"(?:(?:ok|okay|please|can you|could you|would you) )*"
-            r"(?:read|check|show|tell me|measure|what is|what s|what does) .+",
+            r"(?:read|check|show|tell me|give me|measure|what is|what s|what does) .+",
             text,
         )
         and not re.search(r"\b(mean|means|work|explain|how|why|change|set|optimize|improve|adjust)\b", text)
@@ -650,7 +690,10 @@ def master_question(prompt):
 
 def meter_title(entry):
     title = re.sub(r"^(?:vst3?|au|js|clap)\s*:\s*", "", entry["name"], flags=re.I).split(" (")[0].strip()
-    if title.lower() == "meter" and "airwindows" in entry["name"].lower():
+    if (
+        "".join(fx.words(title)) in ("meter", "airwindowsmeter", "meterairwindows")
+        and "airwindows" in entry["name"].lower()
+    ):
         return "Airwindows Meter"
     return title
 
@@ -763,15 +806,16 @@ async def master_read(api, call, prompt, teach=None):
     profile_path = METERS / (slug(title) + ".json")
     if not profile_path.exists() and slug(title) != slug(PINK):
         fx.check(
-            "bundle" in binding or (entry["name"].lower().startswith("vst3:") and "meter" in title.lower()),
-            f"First calibrate a trusted stereo VST3 with Learn meter {title}.",
+            "bundle" in binding or "meter" in title.lower(),
+            f"{heading} has no known meter profile. Specify the trusted bundle with Teach master meter FX {index + 1} as <bundle name>.",
         )
         try:
             learn(title)
         except ValueError as exc:
-            raise ValueError(
-                f"{exc} If REAPER uses a different name, use Teach master meter FX {index + 1} as <bundle name>."
-            ) from exc
+            return dict(
+                status="METER",
+                text=f"{heading}\n{exc}\nIf the filename differs, use Teach master meter FX {index + 1} as <bundle name>.",
+            )
     profile, plugin = load(title)
     outputs = profile["outputs"]
     if not outputs:
@@ -800,7 +844,12 @@ async def master_read(api, call, prompt, teach=None):
         fx.save(path, binding)
     if len(keys) > 1:
         lines.append(f"To select one output, use Teach master meter FX {index + 1} output {keys[0]}.")
-    method = "YodoPinkMeter reference DSP" if plugin == "pink" else "Fresh meter instance at default settings"
+    method = (
+        "YodoPinkMeter reference DSP"
+        if plugin == "pink"
+        else f"Fresh meter instance at default settings ({Path(plugin).name})"
+    )
+    lines.append(f"Profile: {profile_path}")
     span = api.range_label(state) or f"first {result['seconds']:g} s"
     lines.append(f"{method} on the final master render, {span}. The live display can differ.")
     return dict(status="METER", text="\n".join(lines))
@@ -851,7 +900,7 @@ async def command(api, call, prompt, action):
             )
             region = [match[2].lower(), x, y, w, h]
         profile = learn(name.strip(), region)
-        return dict(status="METER", text=describe(profile))
+        return dict(status="METER" if profile["outputs"] else "NO OUTPUT", text=describe(profile))
     state = await api.snapshot(call)
     if read_cmd:
         if not (METERS / (slug(read_cmd[1]) + ".json")).exists() and slug(read_cmd[1]) != slug(PINK):

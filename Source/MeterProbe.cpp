@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     const auto rate = reader->sampleRate;
     constexpr int block = 512;
     Clock clock;
-    VST3PluginFormat format;
+    std::unique_ptr<AudioPluginFormat> format;
     std::unique_ptr<AudioPluginInstance> instance;
     std::unique_ptr<AudioProcessorEditor> editor;
     yodo::SpectrumTap tap;
@@ -31,10 +31,16 @@ int main(int argc, char** argv) {
     var output(result);
     if (String(argv[1]) != "pink") {
         OwnedArray<PluginDescription> types;
-        format.findAllTypesForFile(types, argv[1]);
+       #if JUCE_MAC && JUCE_PLUGINHOST_AU
+        if (File(argv[1]).hasFileExtension("component"))
+            format = std::make_unique<AudioUnitPluginFormat>();
+        else
+       #endif
+            format = std::make_unique<VST3PluginFormat>();
+        format->findAllTypesForFile(types, argv[1]);
         if (types.size()!=1 || types[0]->isInstrument) return 3;
         String error;
-        instance = format.createInstanceFromDescription(*types[0], rate, block, error);
+        instance = format->createInstanceFromDescription(*types[0], rate, block, error);
         if (!instance || instance->getTotalNumInputChannels()!=2 || instance->getTotalNumOutputChannels()!=2) return 4;
         result->setProperty("version", types[0]->version);
         result->setProperty("plugin", types[0]->name);
