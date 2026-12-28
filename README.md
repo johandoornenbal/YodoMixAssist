@@ -21,6 +21,8 @@ bash scripts/install-standalone-mac.sh
 
 The installer builds MeterProbe, installs the companion and REAPER bridge, and creates `~/Applications/YodoMixAssist.app`. Open REAPER with your project, then double-click the app in your home Applications folder. Use **Scan REAPER** to check the connection.
 
+If an earlier install exits with a Qt import error mentioning `_os_sync_wait_on_address`, pull the latest changes and run `bash scripts/setup-assistant-mac.sh` with REAPER closed. This replaces the incompatible Qt dependency in the existing app environment.
+
 **You can remove the YodoMixAssist VST from your projects.** The app connects through the REAPER bridge, which starts with REAPER. Leave Michelangelo or the EQ you want to control installed and inserted on the target track. The older VST interface is still available for existing installations. The standalone installer builds only the offline meter host and skips installing the VST.
 
 ## Match a vocal reference
