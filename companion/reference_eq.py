@@ -54,10 +54,11 @@ async def measure_track(api, call, state, number):
 
 
 class Match:
-    def __init__(self, number, reference, reference_lufs=None):
+    def __init__(self, number, reference, reference_lufs=None, *, calibrate=False):
         self.number = number
         self.reference = reference
         self.reference_lufs = reference_lufs
+        self.calibrate = calibrate
         self.guide = None
         self.guide_correction = {}
 
@@ -270,7 +271,12 @@ async def handle(api, request, call):
         processor and not re.search(r"\b(?:master|track\s*#?\s*\d+)\b", processor, re.I),
         "Enter the EQ name. The target track is selected separately.",
     )
-    match = Match(number, reference["shape"], reference.get("integrated_lufs"))
+    match = Match(
+        number,
+        reference["shape"],
+        reference.get("integrated_lufs"),
+        calibrate=request.get("calibrate_eq", True),
+    )
     guide_report = ""
     if request.get("reaeq_guide"):
         fx.check(

@@ -422,7 +422,7 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             return reply
 
         capture = dict(action="capture_reference", reference="Lead Vocal", track=1)
-        match = dict(capture, action="match_reference", processor="Michelangelo")
+        match = dict(capture, action="match_reference", processor="Michelangelo", calibrate_eq=False)
         with patch.object(eq, "REFERENCES", m.ROOT / "references"):
             await eq.handle(assist, capture, bridge)
             self.assertEqual(
@@ -440,6 +440,17 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             writes.clear()
             await eq.handle(assist, match, bridge)
             self.assertEqual(writes[0], (1, 0.48))
+            await assist.rollback(bridge)
+            writes.clear()
+            calibrated = await eq.handle(assist, dict(match, calibrate_eq=True), bridge)
+            self.assertEqual(writes[:2], [(1, 0.52), (1, 0.5)])
+            self.assertIn("Saved 1 measured control responses", calibrated["text"])
+            self.assertTrue(
+                any('"calibration": true' in file.read_text() for file in m.PROCESSORS.glob("*.json"))
+            )
+            await assist.rollback(bridge)
+            reused = await eq.handle(assist, dict(match, calibrate_eq=True), bridge)
+            self.assertIn("0 unmeasured gain controls", reused["text"])
 
     async def test_temporary_reaeq_is_removed_and_guide_is_measured(self):
         import reference_eq as eq

@@ -601,75 +601,103 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
     trials = []
     stop_reason = "Trial limit reached."
     unsupported = set()
-    for _ in range(10 if match else 6):
-        if not any(losses(targets, current)):
-            break
-        # Prefer historically useful directions, including reverse moves
-        # when this session needs the opposite response.
-        choices = []
-        for p in plugin["params"]:
-            i = p["index"]
-            if i in unsupported or not eligible(p):
+    calibration = []
+    if match and match.calibrate:
+        for p in controls:
+            i, position = p["index"], p["normalized"]
+            if "gain" not in p["name"].casefold():
                 continue
-            deltas = (0.01, -0.01)
-            if match and "gain" in p["name"].casefold():
-                deltas += (0.02, -0.02, 0.03, -0.03)
-            for delta in deltas:
-                end = round(p["normalized"] + delta, 6)
-                if (i, delta) in attempted or not 0 <= end <= 1 or abs(end - origin[i]) > 0.030001:
-                    continue
-                # Older octave measurements only break ties. Actual target
-                # measurements always determine whether the move is retained.
-                rank = 0
-                tie = hints.get(i, 0) * delta
-                for item in reversed(history) if not match else ():
-                    if item["meters"] == names and item["parameter"] == i:
-                        predicted = [
-                            v + (b - a) * delta / item["delta"]
-                            for v, a, b in zip(
-                                current["values"], item["before"]["values"], item["after"]["values"]
-                            )
-                        ]
-                        rank = sum(losses(targets, current)) - sum(losses(targets, dict(values=predicted)))
-                        break
-                if match:
-                    rank = match.rank(current, history, i, delta, p["normalized"])
-                    # A gain move can shape a flat band where frequency and Q alone cannot.
-                    tie = 10 * int("gain" in p["name"].casefold()) + match.guide_priority(
-                        p, delta, plugin["params"]
-                    )
-                choices.append((rank, tie, i, delta))
-        if not choices:
-            stop_reason = "No eligible moves remain."
-            break
-        if planner is None:
-            _, _, i, delta = max(choices, key=lambda c: c[:2])
+            if any(
+                item.get("calibration") is True
+                and item["parameter"] == i
+                and abs(item["position"] - position) <= 0.05
+                for item in history
+            ):
+                continue
+            directions = [delta for delta in (0.02, -0.02) if 0 <= position + delta <= 1]
+            if directions:
+                delta = max(directions, key=lambda d: match.guide_priority(p, d, plugin["params"]))
+                calibration.append((i, delta))
+        lines.append(
+            f"EQ calibration / {len(calibration)} unmeasured gain controls near the starting settings"
+        )
+    measured_controls = 0
+    for calibration_move in [*calibration, *([None] * (10 if match else 6))]:
+        if calibration_move is not None:
+            i, delta = calibration_move
         else:
-            allowed = {(i, delta) for _, _, i, delta in choices}
-            payload = dict(
-                processor=plugin["name"],
-                controls=[p for p in plugin["params"] if fx.editable(p)],
-                current=current,
-                baseline=baseline,
-                targets=[dict(output=name, low=t["low"], high=t["high"]) for name, t in zip(names, targets)],
-                allowed_moves=[dict(parameter=i, delta=d) for i, d in sorted(allowed)],
-                trials=trials,
-                time_selection=state.get("analysis_range"),
-            )
-            try:
-                decision = planner(prompt, [], meter_trial=payload)
-                i, delta = decision["parameter"], decision["delta"]
-                if i == -1 and delta == 0:
-                    stop_reason = "Codex stopped: " + str(decision["summary"])[:240]
-                    break
-                fx.check(
-                    type(i) is int and fx.finite(delta) and (i, delta) in allowed,
-                    "Codex proposed a move outside the allowed list.",
-                )
-            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError) as exc:
-                stop_reason = f"Planning stopped: {exc}"
+            if not any(losses(targets, current)):
                 break
-        attempted.add((i, delta))
+            # Prefer historically useful directions, including reverse moves
+            # when this session needs the opposite response.
+            choices = []
+            for p in plugin["params"]:
+                i = p["index"]
+                if i in unsupported or not eligible(p):
+                    continue
+                deltas = (0.01, -0.01)
+                if match and "gain" in p["name"].casefold():
+                    deltas += (0.02, -0.02, 0.03, -0.03)
+                for delta in deltas:
+                    end = round(p["normalized"] + delta, 6)
+                    if (i, delta) in attempted or not 0 <= end <= 1 or abs(end - origin[i]) > 0.030001:
+                        continue
+                    # Older octave measurements only break ties. Actual target
+                    # measurements always determine whether the move is retained.
+                    rank = 0
+                    tie = hints.get(i, 0) * delta
+                    for item in reversed(history) if not match else ():
+                        if item["meters"] == names and item["parameter"] == i:
+                            predicted = [
+                                v + (b - a) * delta / item["delta"]
+                                for v, a, b in zip(
+                                    current["values"], item["before"]["values"], item["after"]["values"]
+                                )
+                            ]
+                            rank = sum(losses(targets, current)) - sum(
+                                losses(targets, dict(values=predicted))
+                            )
+                            break
+                    if match:
+                        rank = match.rank(current, history, i, delta, p["normalized"])
+                        # A gain move can shape a flat band where frequency and Q alone cannot.
+                        tie = 10 * int("gain" in p["name"].casefold()) + match.guide_priority(
+                            p, delta, plugin["params"]
+                        )
+                    choices.append((rank, tie, i, delta))
+            if not choices:
+                stop_reason = "No eligible moves remain."
+                break
+            if planner is None:
+                _, _, i, delta = max(choices, key=lambda c: c[:2])
+            else:
+                allowed = {(i, delta) for _, _, i, delta in choices}
+                payload = dict(
+                    processor=plugin["name"],
+                    controls=[p for p in plugin["params"] if fx.editable(p)],
+                    current=current,
+                    baseline=baseline,
+                    targets=[
+                        dict(output=name, low=t["low"], high=t["high"]) for name, t in zip(names, targets)
+                    ],
+                    allowed_moves=[dict(parameter=i, delta=d) for i, d in sorted(allowed)],
+                    trials=trials,
+                    time_selection=state.get("analysis_range"),
+                )
+                try:
+                    decision = planner(prompt, [], meter_trial=payload)
+                    i, delta = decision["parameter"], decision["delta"]
+                    if i == -1 and delta == 0:
+                        stop_reason = "Codex stopped: " + str(decision["summary"])[:240]
+                        break
+                    fx.check(
+                        type(i) is int and fx.finite(delta) and (i, delta) in allowed,
+                        "Codex proposed a move outside the allowed list.",
+                    )
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError) as exc:
+                    stop_reason = f"Planning stopped: {exc}"
+                    break
+            attempted.add((i, delta))
         raw = await call(
             "track_fx_get_param",
             track_index=plugin["track_index"],
@@ -686,7 +714,7 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
             candidate = await observe()
             await fx.confirm(call, updated)
             reason = rejection_reason(targets, current, candidate, baseline, 0.05 if match else 0.25)
-            accepted = reason is None
+            accepted = reason is None and calibration_move is None
             control = plugin["params"][i]["name"]
             history.append(
                 dict(
@@ -703,11 +731,15 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
             if match:
                 history[-1].update(
                     position=plugin["params"][i]["normalized"],
+                    calibration=calibration_move is not None,
                     shape_delta={b: candidate["shape"][b] - value for b, value in current["shape"].items()},
                 )
             trials.append(history[-1])
             fx.save(path, history)
-            if match:
+            if calibration_move is not None:
+                measured_controls += 1
+                lines.append(f"Measured {control} {delta:+.0%} and restored its starting setting.")
+            elif match:
                 change = current["values"][0] - candidate["values"][0]
                 outcome = "kept" if accepted else f"reverted ({reason})"
                 lines.append(
@@ -728,6 +760,8 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                 if not record["steps"] and prior:
                     fx.save(api.UNDO, prior)
     if match:
+        if measured_controls:
+            lines.append(f"Saved {measured_controls} measured control responses in {path}")
         lines.append(f"Final tonal distance {current['values'][0]:.2f} dB RMS")
         lines.append(match.level_report(current["lufs"]))
     else:
