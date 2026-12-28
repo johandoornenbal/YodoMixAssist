@@ -517,19 +517,26 @@ def losses(targets, reading):
     return [max(t["low"] - v, v - t["high"], 0) for t, v in zip(targets, reading["values"])]
 
 
-def better(targets, current, candidate, baseline, *, minimum_improvement=0.25):
+def rejection_reason(targets, current, candidate, baseline, minimum_improvement):
     old, new = losses(targets, current), losses(targets, candidate)
+    if candidate["peak"] >= 1:
+        return "sample peak reached full scale"
     correlation = baseline["correlation"]
-    preserves_stereo = correlation is None or (
-        candidate["correlation"] is not None and candidate["correlation"] >= correlation - 0.02
-    )
-    return (
-        candidate["peak"] < 1
-        and preserves_stereo
-        and candidate["crest"] >= baseline["crest"] - 0.5
-        and all(a <= b for a, b in zip(new, old))
-        and sum(old) - sum(new) > minimum_improvement
-    )
+    if correlation is not None and (
+        candidate["correlation"] is None or candidate["correlation"] < correlation - 0.02
+    ):
+        return "stereo correlation fell"
+    if candidate["crest"] < baseline["crest"] - 0.5:
+        return "crest factor fell"
+    if any(after > before for after, before in zip(new, old)):
+        return "distance to target increased"
+    if sum(old) - sum(new) <= minimum_improvement:
+        return f"improvement did not exceed the {minimum_improvement:g} cutoff"
+    return None
+
+
+def better(targets, current, candidate, baseline, *, minimum_improvement=0.25):
+    return rejection_reason(targets, current, candidate, baseline, minimum_improvement) is None
 
 
 async def restore(api, call, record, count):
@@ -593,7 +600,8 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
 
     trials = []
     stop_reason = "Trial limit reached."
-    for _ in range(6):
+    unsupported = set()
+    for _ in range(10 if match else 6):
         if not any(losses(targets, current)):
             break
         # Prefer historically useful directions, including reverse moves
@@ -601,9 +609,12 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
         choices = []
         for p in plugin["params"]:
             i = p["index"]
-            if not eligible(p):
+            if i in unsupported or not eligible(p):
                 continue
-            for delta in (0.01, -0.01):
+            deltas = (0.01, -0.01)
+            if match and "gain" in p["name"].casefold():
+                deltas += (0.02, -0.02, 0.03, -0.03)
+            for delta in deltas:
                 end = round(p["normalized"] + delta, 6)
                 if (i, delta) in attempted or not 0 <= end <= 1 or abs(end - origin[i]) > 0.030001:
                     continue
@@ -666,7 +677,7 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
             param_index=i,
         )
         if raw["min"] != 0 or raw["max"] != 1:
-            attempted.update({(i, 0.01), (i, -0.01)})
+            unsupported.add(i)
             continue
         plan = dict(state=state, fx=plugin, parameter=i, delta=delta)
         updated = await fx.apply(plan, call, None, verify, "", checkpoint, trial=True)
@@ -674,9 +685,8 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
         try:
             candidate = await observe()
             await fx.confirm(call, updated)
-            accepted = better(
-                targets, current, candidate, baseline, minimum_improvement=0.05 if match else 0.25
-            )
+            reason = rejection_reason(targets, current, candidate, baseline, 0.05 if match else 0.25)
+            accepted = reason is None
             control = plugin["params"][i]["name"]
             history.append(
                 dict(
@@ -697,9 +707,17 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                 )
             trials.append(history[-1])
             fx.save(path, history)
-            lines.append(
-                f"{control} {delta:+.0%} {candidate['values']} " + ("kept" if accepted else "reverted")
-            )
+            if match:
+                change = current["values"][0] - candidate["values"][0]
+                outcome = "kept" if accepted else f"reverted ({reason})"
+                lines.append(
+                    f"{control} {delta:+.0%} / {candidate['values'][0]:.3f} dB RMS "
+                    f"({change:+.3f} dB improvement) / {outcome}"
+                )
+            else:
+                lines.append(
+                    f"{control} {delta:+.0%} {candidate['values']} " + ("kept" if accepted else "reverted")
+                )
             if accepted:
                 current, plugin, keep = candidate, updated, True
                 attempted.discard((i, delta))

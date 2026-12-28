@@ -439,7 +439,7 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.values, [0.5, 0.5])
             writes.clear()
             await eq.handle(assist, match, bridge)
-            self.assertEqual(writes[0], (1, 0.49))
+            self.assertEqual(writes[0], (1, 0.48))
 
     async def test_temporary_reaeq_is_removed_and_guide_is_measured(self):
         import reference_eq as eq
