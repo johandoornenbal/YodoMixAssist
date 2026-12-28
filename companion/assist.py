@@ -133,6 +133,7 @@ empty edits and explain. Never claim to hear audio or infer loudness from faders
     if classify:
         task = """Classify the current request before reading REAPER. Default to chat and answer
 general questions directly, including audio concepts, plugin advice and non-mixing questions.
+Use master_meter for requests to read a master FX meter score or value, including unnamed meters. Do not ask for screenshots.
 Use inspect for questions requiring track settings only. Use measure for explicit requests
 to analyse this session without edits. Use edit ONLY for explicit instructions to modify
 this mix, balance tracks or trial a named plugin. For non-chat return empty answer.
@@ -345,6 +346,8 @@ async def dispatch(request, call, planner):
         return await learn_all(prompt, call)
     route = planner(prompt, [], classify=True)
     intent = route["intent"]
+    if intent == "master_meter":
+        return await meters.master_read(sys.modules[__name__], call, prompt)
     if intent == "chat":
         return dict(status="ANSWER", text=route["answer"])
     require(intent in ("inspect", "measure", "edit"), "Unclear request.")

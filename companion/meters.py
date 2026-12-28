@@ -460,6 +460,7 @@ async def render(api, call, state, targets, report=False):
             "Silent render or session changed.",
         )
         return dict(
+            seconds=min(30.0, duration),
             values=values,
             peak=sample["peak"],
             correlation=sample["correlation"],
@@ -622,7 +623,186 @@ async def optimize(api, call, state, processor, targets):
     return dict(status="APPLIED" if record["steps"] else "NO CHANGES", text="\n".join(lines))
 
 
+def master_question(prompt):
+    """Recognize direct read requests before the generic chat/inspection planner."""
+    text = " ".join(fx.words(prompt))
+    if not re.search(r"meter\b", text) or not re.search(r"\b(master|airwindows|yodopinkmeter)\b", text):
+        return False
+    if not re.search(
+        r"\b(read|check|show|score|reading|value|readout|display|showing|say|average|avg)\b", text
+    ):
+        return False
+    return bool(
+        re.fullmatch(
+            r"(?:(?:ok|okay|please|can you|could you|would you) )*"
+            r"(?:read|check|show|tell me|measure|what is|what s|what does) .+",
+            text,
+        )
+        and not re.search(r"\b(mean|means|work|explain|how|why|change|set|optimize|improve|adjust)\b", text)
+    )
+
+
+def meter_title(entry):
+    title = re.sub(r"^(?:vst3?|au|js|clap)\s*:\s*", "", entry["name"], flags=re.I).split(" (")[0].strip()
+    if title.lower() == "meter" and "airwindows" in entry["name"].lower():
+        return "Airwindows Meter"
+    return title
+
+
+async def master_read(api, call, prompt, teach=None):
+    chain = (await call("track_fx_get_list", track_index=-1))["fx"]
+    active = [f for f in chain if f["enabled"] and not f["offline"]]
+    path = ROOT / "Skills" / "Master meter.json"
+    saved = json.loads(path.read_text()) if path.exists() else {}
+    slot = re.search(r"\bfx\s*#?\s*(\d+)\b", prompt, re.I)
+    words = "".join(fx.words(prompt))
+    named = []
+    for item in active:
+        token = "".join(fx.words(meter_title(item)))
+        if len(token) > 4 and token != "meter" and token in words:
+            named.append(item)
+    if slot:
+        matches = [f for f in active if f["index"] + 1 == int(slot[1])]
+    elif named:
+        matches = named
+    elif "airwindows" in words or "yodopink" in words:
+        brand = "airwindows" if "airwindows" in words else "yodopink"
+        matches = [
+            f for f in active if brand in "".join(fx.words(f["name"])) and "meter" in f["name"].lower()
+        ]
+    else:
+        matches = [f for f in active if f["name"] == saved.get("name")]
+        if not matches:
+            matches = [
+                f
+                for f in active
+                if "meter" in meter_title(f).lower()
+                or (METERS / ("".join(fx.words(meter_title(f)))[:100] + ".json")).is_file()
+            ]
+    if len(matches) != 1:
+        choices = ", ".join(f"FX {f['index'] + 1} {f['name']}" for f in matches or active)
+        return dict(
+            status="METER",
+            text="Choose one enabled master meter by name or number. "
+            "For example, Read master meter FX 2.\n" + (choices or "No active master FX."),
+        )
+    entry = matches[0]
+    index = entry["index"]
+    title = meter_title(entry)
+    heading = f"Master FX {index + 1} / {entry['name']}"
+    binding = saved if saved.get("name") == entry["name"] else {}
+    if teach:
+        binding = dict(name=entry["name"])
+        if teach[4]:
+            binding["bundle"] = teach[4].strip()
+        if teach[2]:
+            binding[teach[2].lower()] = teach[3]
+    title = binding.get("bundle", title)
+    if "output" not in binding and "bundle" not in binding:
+        # REAPER exposes formatted parameter values, but does not indicate
+        # which are readouts. Only trust explicit score labels or taught IDs.
+        page = await call("get_fx_params", track_index=-1, fx_index=index, offset=0, limit=100)
+        fx.check(page["fx_name"] == entry["name"], "Master FX changed. Retry.")
+        params = list(page["params"])
+        while page.get("truncated") and len(params) < 1000:
+            page = await call("get_fx_params", track_index=-1, fx_index=index, offset=len(params), limit=100)
+            fx.check(page["fx_name"] == entry["name"] and page["params"], "Master FX changed. Retry.")
+            params.extend(page["params"])
+        if "parameter" in binding:
+            matches = [p for p in params if str(p["index"] + 1) == binding["parameter"]]
+            fx.check(
+                len(matches) == 1 and matches[0]["name"] == binding.get("label", matches[0]["name"]),
+                "Meter parameter missing or renamed. Teach the output again.",
+            )
+        else:
+            matches = [
+                p
+                for p in params
+                if re.fullmatch(
+                    r"(?:(?:avg|average|live|meter|match|tonal match|pink) )*score", p["name"].strip(), re.I
+                )
+            ]
+        if len(matches) == 1:
+            p = matches[0]
+            text = p.get("display", "").strip()
+            if re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?\s*(?:%|/100|dB(?:FS)?|LUFS)?", text, re.I):
+                if teach:
+                    fx.save(path, dict(name=entry["name"], parameter=str(p["index"] + 1), label=p["name"]))
+                return dict(
+                    status="METER",
+                    text=f"{heading}\n{p['name']}  {text}\nCurrent REAPER parameter display. It may hold the last value when stopped.",
+                )
+        fx.check(
+            "parameter" not in binding,
+            "The taught parameter has no numeric display. Check playback and the parameter number.",
+        )
+    if (await call("get_play_state"))["ret"] != 0:
+        return dict(
+            status="METER",
+            text=heading + "\nStop playback and ask again to measure a temporary master render.",
+        )
+    state = await api.snapshot(call)
+    fx.check(state["master"]["fx_names"] == [f["name"] for f in chain], "Master FX changed. Retry.")
+    profile_path = METERS / (slug(title) + ".json")
+    if not profile_path.exists() and slug(title) != slug(PINK):
+        fx.check(
+            "bundle" in binding or (entry["name"].lower().startswith("vst3:") and "meter" in title.lower()),
+            f"First calibrate a trusted stereo VST3 with Learn meter {title}.",
+        )
+        try:
+            learn(title)
+        except ValueError as exc:
+            raise ValueError(
+                f"{exc} If REAPER uses a different name, use Teach master meter FX {index + 1} as <bundle name>."
+            ) from exc
+    profile, plugin = load(title)
+    outputs = profile["outputs"]
+    if not outputs:
+        return dict(
+            status="METER",
+            text=heading + "\n" + describe(profile) + f"\nSee {profile_path.with_suffix('.png')}",
+        )
+    key = binding.get("output")
+    if key and key not in outputs:
+        raise ValueError("Unknown meter output. " + describe(profile))
+    result = await render(api, call, state, [dict(profile=profile, plugin=plugin)], report=True)
+    values = result["values"][0]
+    keys = [key] if key else list(outputs)
+    lines = [heading]
+    for k in keys:
+        v = values.get(k)
+        if not fx.finite(v):
+            continue
+        if plugin == "pink":
+            lines.append(f"AVG tonal match  {v:.2f}/100")
+        else:
+            meta = profile["parameters"].get(k, {})
+            lines.append(f"{k} {meta.get('label', '')}  {v:.4g}  ({outputs[k]['confidence']})")
+    fx.check(len(lines) > 1, "No usable reading for this audio. Check the meter calibration and signal.")
+    if teach:
+        fx.save(path, binding)
+    if len(keys) > 1:
+        lines.append(f"To select one output, use Teach master meter FX {index + 1} output {keys[0]}.")
+    method = "YodoPinkMeter reference DSP" if plugin == "pink" else "Fresh meter instance at default settings"
+    lines.append(
+        f"{method} on the final master render, first {result['seconds']:g} s. The live display can differ."
+    )
+    return dict(status="METER", text="\n".join(lines))
+
+
 async def command(api, call, prompt, action):
+    teach = re.fullmatch(
+        r"teach master meter fx (\d+)(?: (parameter|output) (\w+))?(?: as (.+))?", prompt, re.I
+    )
+    if teach:
+        fx.check(action == "ask", "Press Enter to teach the meter.")
+        fx.check(
+            not (teach[4] and teach[2] and teach[2].lower() == "parameter"),
+            "Use parameter for REAPER or output for a meter bundle.",
+        )
+        return await master_read(api, call, prompt, teach)
+    if master_question(prompt) and not re.match(r"read meter (?!.*\bmaster\b)", prompt, re.I):
+        return await master_read(api, call, prompt)
     learn_cmd = re.fullmatch(
         r"learn meter (.+?)(?: on (?:(?:the|my) )?master(?: track)?)?[.!]?", prompt, re.I
     )
@@ -658,6 +838,8 @@ async def command(api, call, prompt, action):
         return dict(status="METER", text=describe(profile))
     state = await api.snapshot(call)
     if read_cmd:
+        if not (METERS / (slug(read_cmd[1]) + ".json")).exists() and slug(read_cmd[1]) != slug(PINK):
+            learn(read_cmd[1])
         profile, plugin = load(read_cmd[1])
         result = await render(api, call, state, [dict(profile=profile, plugin=plugin)], report=True)
         return dict(

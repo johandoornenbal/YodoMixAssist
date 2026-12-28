@@ -150,10 +150,120 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
                     assist, bridge, "Optimize Michelangelo on master using YodoPinkMeter=90", "preview"
                 )
             self.assertFalse(names)
-            m.learn(m.PINK)
+            self.name = "VST3: YodoPinkMeter (Doornenbal Audio)"
+            answer = await assist.dispatch(
+                dict(action="ask", prompt="OK. Can you read the meter plugin score on the master track?"),
+                bridge,
+                None,
+            )
+            self.assertIn("AVG tonal match  99.", answer["text"])
             result = await m.command(assist, bridge, "Read meter YodoPinkMeter", "ask")
             self.assertIn('"avg": 99.', result["text"])
             self.assertFalse(names[-1].exists())
+
+    async def test_master_question(self):
+        self.name = "VST3: YodoPinkMeter (Doornenbal Audio)"
+        request = dict(action="ask", prompt="OK. Can you read the meter plugin score on the master track?")
+
+        def no_planner(*args, **kw):
+            self.fail("Meter request sent to general planner")
+
+        with (
+            patch.object(m, "METERS", m.ROOT / "meters"),
+            patch.object(m, "learn") as learn,
+            patch.object(m, "render") as render,
+        ):
+
+            def create(name):
+                m.fx.save(
+                    m.METERS / "yodopinkmeter.json", dict(name=name, stamp="bb4d573", outputs={"avg": {}})
+                )
+
+            learn.side_effect = create
+            render.side_effect = [dict(values=[dict(avg=v)], seconds=20) for v in (85, 91)]
+            for score in ("85.00", "91.00"):
+                answer = await assist.dispatch(request, self.bridge, no_planner)
+                self.assertIn(score + "/100", answer["text"])
+                self.assertIn("master render", answer["text"])
+            learn.assert_called_once_with(m.PINK)
+            self.assertEqual(render.await_count, 2)
+
+    async def test_teach_and_use_real_parameter(self):
+        self.name = "VST3: Airwindows Meter (Airwindows)"
+
+        async def bridge(tool, **kw):
+            result = await self.bridge(tool, **kw)
+            if tool == "get_fx_params":
+                result["params"][1].update(name="Reading", display="76.5 %")
+            return result
+
+        await m.command(assist, bridge, "Teach master meter FX 1 parameter 2", "ask")
+        answer = await m.command(assist, bridge, "Can you read the master meter score?", "ask")
+        self.assertIn("76.5 %", answer["text"])
+        self.assertIn("REAPER parameter", answer["text"])
+        self.assertFalse(assist.UNDO.exists())
+
+    async def test_choice_and_classifier(self):
+        async def bridge(tool, **kw):
+            if tool == "track_fx_get_list":
+                return dict(
+                    fx=[
+                        dict(name=name, index=i, enabled=True, offline=False)
+                        for i, name in enumerate(("YodoPinkMeter", "Airwindows Meter"))
+                    ]
+                )
+            if tool == "get_fx_params":
+                self.assertEqual(kw["fx_index"], 1)
+                return dict(fx_name="Airwindows Meter", params=[dict(index=0, name="Score", display="88")])
+            self.fail(tool)
+
+        answer = await m.command(assist, bridge, "Read the master meter", "ask")
+        self.assertIn("Choose one", answer["text"])
+        answer = await assist.dispatch(
+            dict(action="ask", prompt="How high is Airwindows Meter on my master?"),
+            bridge,
+            lambda *a, **kw: dict(intent="master_meter"),
+        )
+        self.assertIn("Score  88", answer["text"])
+        self.assertFalse(m.master_question("What is a master meter?"))
+        self.assertFalse(m.master_question("What does the master meter score mean?"))
+
+    async def test_airwindows_learn_and_reuse(self):
+        self.name = "VST3: Airwindows Meter (Test)"
+
+        def create(name):
+            self.assertEqual(name, "Airwindows Meter")
+            m.fx.save(
+                m.METERS / "airwindowsmeter.json",
+                dict(
+                    name=name,
+                    stamp="v1",
+                    parameters={},
+                    outputs={
+                        "ocr0": {"confidence": "experimental"},
+                        "bar0": {"confidence": "validated level response"},
+                    },
+                ),
+            )
+
+        with (
+            patch.object(m, "METERS", m.ROOT / "meters"),
+            patch.object(m, "learn", side_effect=create) as learn,
+            patch.object(m, "bundle", return_value=("meter.vst3", "v1")),
+            patch.object(m, "render") as render,
+        ):
+            render.return_value = dict(values=[dict(ocr0=78, bar0=0.72)], seconds=30)
+            result = await m.command(assist, self.bridge, "Can you read Airwindows Meter on master?", "ask")
+            self.assertIn("ocr0", result["text"])
+            self.assertIn("bar0", result["text"])
+            await m.command(assist, self.bridge, "Teach master meter FX 1 output ocr0", "ask")
+            render.return_value = dict(values=[dict(ocr0=87, bar0=0.93)], seconds=30)
+            answer = await m.command(
+                assist, self.bridge, "OK. Can you read the meter plugin score on the master track?", "ask"
+            )
+            self.assertIn("87", answer["text"])
+            self.assertNotIn("bar0", answer["text"])
+            learn.assert_called_once()
 
     async def test_group_undo(self):
         result = await self.run_trial()

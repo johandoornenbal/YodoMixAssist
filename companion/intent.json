@@ -1,7 +1,7 @@
 {
   "type":"object","additionalProperties":false,"required":["intent","answer"],
   "properties":{
-    "intent":{"type":"string","enum":["chat","inspect","measure","edit"]},
+    "intent":{"type":"string","enum":["chat","master_meter","inspect","measure","edit"]},
     "answer":{"type":"string"}
   }
 }

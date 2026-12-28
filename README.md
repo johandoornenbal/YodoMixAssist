@@ -14,6 +14,12 @@ Use the full source build and companion installer below. The VST3-only download 
 
 **Read meter YodoPinkMeter** reports the reference AVG. **Remember: YodoPinkMeter=88..93** stores a target for **Optimize Michelangelo on master using YodoPinkMeter**. Explicit target values take precedence. Meter commands run locally. Only numeric target preferences enter this optimizer. General prose preferences continue to guide Codex requests.
 
+### Ask for the score on the master
+
+Try **OK. Can you read the meter plugin score on the master track?** The assistant checks enabled master FX before answering. With multiple meters, specify the name or use **Read master meter FX 2**. A recognized numeric score parameter comes directly from REAPER and may hold its last value when stopped. Otherwise, stop playback so the assistant can calibrate a supported VST3 meter on first use and measure the final master render. The report identifies the source. A default meter instance can differ from a customized instance or a meter placed before other effects.
+
+Use **Teach master meter FX 2** to remember a preferred meter by its REAPER name. For a specific reading, use **Teach master meter FX 2 parameter 3** for the third exposed REAPER parameter or **Teach master meter FX 2 output ocr0** for a learned output. Substitute the actual FX slot and parameter or output ID. If the installed VST3 has a different filename, use **Teach master meter FX 2 as MyMeter** with the trusted bundle name without its extension. The last successful selection is stored in `~/Documents/REAPER Media/YodoMixAssist/Skills/Master meter.json`. Read requests take fresh measurements and never adjust the mix.
+
 ### Teach a third-party meter
 
 - Enter **Learn meter Airwindows Meter** using the actual installed VST3 bundle name without the extension. MeterProbe looks under the user and system Library/Audio/Plug-Ins/VST3 folders. Only use trusted plugins. A new process hosts a fresh default stereo effect for each signal without opening an audio output. Multi-plugin shells, instruments, AU-only plugins and non-stereo I/O are unsupported. This tests a copy of the meter at its defaults, so settings on an existing meter instance do not carry over.
