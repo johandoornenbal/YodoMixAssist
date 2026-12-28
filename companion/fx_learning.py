@@ -119,11 +119,18 @@ def editable(p):
                 p["name"], re.I))
 
 
-def validate(fx, index, delta):
+def is_michelangelo_band_gain(fx, parameter):
+    return bool(re.search(r"\bMichelangelo\b", fx["name"], re.I) and re.fullmatch(
+        r"band\s*\d+\s+gain", parameter["name"].strip(), re.I))
+
+
+def validate(fx, index, delta, *, reference_gain=False):
     check(type(index) is int and 0<=index<len(fx["params"]), "Unknown FX control.")
     p = fx["params"][index]
-    check(editable(p) and finite(delta) and 0.00001<=abs(delta)<=.030000001,
-          "Choose a continuous control and move at most 3% of its range.")
+    wide_gain = reference_gain and is_michelangelo_band_gain(fx,p)
+    limit = .120000001 if wide_gain else .030000001
+    check(editable(p) and finite(delta) and 0.00001<=abs(delta)<=limit,
+          f"Choose a continuous control and move at most {limit:.0%} of its range.")
     target = round(p["normalized"]+delta, 6)
     check(0<=target<=1, "FX target outside its range.")
     return p, target
@@ -279,12 +286,13 @@ async def apply(plan, call, remeasure, verify_session, heading, checkpoint, rest
     check(fx["name"] in track["fx_names"], "FX missing from reviewed track.")
     check(not track["muted"] and not any(t["soloed"] for t in plan["state"]["tracks"]),
           "Unmute the target and clear solos.")
-    p,target = validate(fx,index,plan["delta"])
+    reference_gain = bool(plan.get("reference_gain") and (trial or restoring))
+    p,target = validate(fx,index,plan["delta"],reference_gain=reference_gain)
     if restoring:
         target = plan["original"]
-        check(abs(target - p["normalized"]) <= .030001, "Invalid restore target.")
+        check(abs(target - p["normalized"] - plan["delta"]) <= .000005, "Invalid restore target.")
     actual = await confirm(call,fx)
-    validate(actual,index,plan["delta"])
+    validate(actual,index,plan["delta"],reference_gain=reference_gain)
     where = dict(track_index=i,fx_index=fx["fx_index"],param_index=index)
     raw = await call("track_fx_get_param",**where)
     # TrackFX_SetParam takes native units. Only accept controls for which
@@ -297,7 +305,7 @@ async def apply(plan, call, remeasure, verify_session, heading, checkpoint, rest
         expected = dict(fx, params=[dict(q) for q in fx["params"]])
         expected["params"][index]["normalized"] = target
         checkpoint(dict(state=plan["state"], fx=expected, parameter=index,
-                        original=p["normalized"], delta=p["normalized"]-target))
+                        original=p["normalized"], delta=p["normalized"]-target, reference_gain=reference_gain))
     try:
         result = await call("track_fx_set_param",**where,value=target)
         check(result.get("ret") is True,"REAPER refused this control.")

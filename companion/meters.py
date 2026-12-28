@@ -602,25 +602,42 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
     stop_reason = "Trial limit reached."
     unsupported = set()
     calibration = []
+    gain_origin = {}
+    if match:
+        from reference_eq import displayed_gain
+
+        gain_origin = {
+            p["index"]: displayed_gain(p)
+            for p in controls
+            if fx.is_michelangelo_band_gain(plugin, p) and displayed_gain(p) is not None
+        }
     if match and match.calibrate:
         for p in controls:
             i, position = p["index"], p["normalized"]
             if "gain" not in p["name"].casefold():
                 continue
-            if any(
-                item.get("calibration") is True
-                and item["parameter"] == i
-                and abs(item["position"] - position) <= 0.05
-                for item in history
-            ):
-                continue
-            directions = [delta for delta in (0.02, -0.02) if 0 <= position + delta <= 1]
-            if directions:
-                delta = max(directions, key=lambda d: match.guide_priority(p, d, plugin["params"]))
+            if i in gain_origin:
+                steps = (0.04, -0.04, 0.12, -0.12)
+            else:
+                directions = [delta for delta in (0.02, -0.02) if 0 <= position + delta <= 1]
+                steps = (
+                    [max(directions, key=lambda d: match.guide_priority(p, d, plugin["params"]))]
+                    if directions
+                    else []
+                )
+            for delta in steps:
+                if not 0 <= position + delta <= 1:
+                    continue
+                if any(
+                    item.get("calibration") is True
+                    and item["parameter"] == i
+                    and abs(item["position"] - position) <= 0.05
+                    and (i not in gain_origin or item["delta"] == delta)
+                    for item in history
+                ):
+                    continue
                 calibration.append((i, delta))
-        lines.append(
-            f"EQ calibration / {len(calibration)} unmeasured gain controls near the starting settings"
-        )
+        lines.append(f"EQ calibration / {len(calibration)} unmeasured gain trials near the starting settings")
     measured_controls = 0
     for calibration_move in [*calibration, *([None] * (10 if match else 6))]:
         if calibration_move is not None:
@@ -638,9 +655,15 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                 deltas = (0.01, -0.01)
                 if match and "gain" in p["name"].casefold():
                     deltas += (0.02, -0.02, 0.03, -0.03)
+                if i in gain_origin:
+                    deltas += (0.04, -0.04, 0.06, -0.06, 0.12, -0.12)
                 for delta in deltas:
                     end = round(p["normalized"] + delta, 6)
-                    if (i, delta) in attempted or not 0 <= end <= 1 or abs(end - origin[i]) > 0.030001:
+                    if (
+                        (i, delta) in attempted
+                        or not 0 <= end <= 1
+                        or abs(end - origin[i]) > (0.18 if i in gain_origin else 0.030001)
+                    ):
                         continue
                     # Older octave measurements only break ties. Actual target
                     # measurements always determine whether the move is retained.
@@ -707,10 +730,16 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
         if raw["min"] != 0 or raw["max"] != 1:
             unsupported.add(i)
             continue
-        plan = dict(state=state, fx=plugin, parameter=i, delta=delta)
+        plan = dict(state=state, fx=plugin, parameter=i, delta=delta, reference_gain=i in gain_origin)
         updated = await fx.apply(plan, call, None, verify, "", checkpoint, trial=True)
         keep = False
         try:
+            gain = displayed_gain(updated["params"][i]) if i in gain_origin else None
+            if i in gain_origin and (gain is None or abs(gain - gain_origin[i]) > 4.0):
+                lines.append(
+                    f"{plugin['params'][i]['name']} {delta:+.0%} / reverted (displayed gain outside the 4 dB bound)"
+                )
+                continue
             candidate = await observe()
             await fx.confirm(call, updated)
             reason = rejection_reason(targets, current, candidate, baseline, 0.05 if match else 0.25)
@@ -732,6 +761,8 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                 history[-1].update(
                     position=plugin["params"][i]["normalized"],
                     calibration=calibration_move is not None,
+                    displayed_before=plugin["params"][i].get("display"),
+                    displayed_after=updated["params"][i].get("display"),
                     shape_delta={b: candidate["shape"][b] - value for b, value in current["shape"].items()},
                 )
             trials.append(history[-1])

@@ -404,6 +404,16 @@ async def rollback(call):
     record = json.loads(UNDO.read_text())
     state = await snapshot(call)
     require(same_session(state, record["state"]), "Project or mixer changed. Rollback stopped.")
+    if "inserted_eq" in record:
+        require((await call("get_play_state"))["ret"] == 0, "Stop REAPER before rolling back.")
+        eq = record["inserted_eq"]
+        await fx.confirm(call, eq)
+        require(same_session(await snapshot(call), state), "Project or mixer changed. Rollback stopped.")
+        await call("track_fx_delete", track_index=eq["track_index"], fx_index=eq["fx_index"])
+        require(same_session(await snapshot(call), record["original_state"]),
+                "Could not verify ReaEQ removal. Check the target FX chain.")
+        UNDO.unlink()
+        return dict(status="RESTORED", text="Removed the ReaEQ instance added by reference matching.")
     if "steps" in record:
         import meters
         await meters.restore(sys.modules[__name__], call, record, len(record["steps"]))

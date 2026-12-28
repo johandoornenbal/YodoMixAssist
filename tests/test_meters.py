@@ -385,6 +385,7 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
 
         writes = []
         active_project = "Reference session"
+        wide = False
 
         async def bridge(tool, **kw):
             if tool == "get_project_name":
@@ -398,7 +399,8 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             if tool == "measure_tracks":
                 self.assertEqual(kw, dict(track_indices=[0], spectrum=True, start_time=12, end_time=24))
                 lufs = -18 if active_project == "Reference session" else -22
-                color = 0 if active_project == "Reference session" else 7 - (0.5 - self.values[1]) * 300
+                slope = 70 if wide else 300
+                color = 0 if active_project == "Reference session" else 7 - (0.5 - self.values[1]) * slope
                 return dict(
                     tracks=[
                         dict(
@@ -419,6 +421,8 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             if tool == "get_fx_params":
                 reply["params"][0]["name"] = "Low Freq Tweak"
                 reply["params"][1]["name"] = "Band 1 Gain"
+                if wide:
+                    reply["params"][1]["display"] = f"{(self.values[1] - 0.5) * 24:.2f} dB"
             return reply
 
         capture = dict(action="capture_reference", reference="Lead Vocal", track=1)
@@ -450,7 +454,16 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             )
             await assist.rollback(bridge)
             reused = await eq.handle(assist, dict(match, calibrate_eq=True), bridge)
-            self.assertIn("0 unmeasured gain controls", reused["text"])
+            self.assertIn("0 unmeasured gain trials", reused["text"])
+
+            await assist.rollback(bridge)
+            wide = True
+            self.name = "VST3: Michelangelo (Wide Test)"
+            deeper = await eq.handle(assist, dict(match, calibrate_eq=True), bridge)
+            self.assertEqual(deeper["status"], "APPLIED")
+            self.assertLess(self.values[1], 0.47)
+            await assist.rollback(bridge)
+            self.assertEqual(self.values, [0.5, 0.5])
 
     async def test_temporary_reaeq_is_removed_and_guide_is_measured(self):
         import reference_eq as eq
@@ -520,6 +533,15 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "render failed"):
                 await eq.reaeq_probe(assist, bridge, state, match)
         self.assertEqual(chain, [self.name])
+
+        gain = 0
+        with patch.object(match, "observe", side_effect=observe):
+            guide, report = await eq.reaeq_probe(assist, bridge, state, match, keep=True)
+        self.assertIn("ReaEQ kept", report)
+        self.assertEqual(len(chain), 2)
+        self.assertEqual((await assist.rollback(bridge))["status"], "RESTORED")
+        self.assertEqual(chain, [self.name])
+        self.assertFalse(assist.UNDO.exists())
 
     async def test_group_undo(self):
         result = await self.run_trial()

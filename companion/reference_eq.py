@@ -124,7 +124,7 @@ class Match:
             return 0
         sample = min(
             reversed(samples[-100:]),
-            key=lambda item: (abs(item["position"] - position), item["delta"] != delta),
+            key=lambda item: (abs(item["position"] - position), abs(item["delta"] - delta)),
         )
         if abs(sample["position"] - position) > 0.10:
             return 0
@@ -139,6 +139,13 @@ class Match:
         return improvement
 
 
+def displayed_gain(parameter):
+    text = parameter.get("display", "")
+    if not re.fullmatch(r"\s*[-+]?\d+(?:\.\d+)?\s*(?:dB)?\s*", text, re.I):
+        return None
+    return display_number(text)
+
+
 def display_number(text):
     match = re.fullmatch(r"\s*([-+]?\d+(?:\.\d+)?)\s*(kHz|Hz|dB)?\s*", text, re.I)
     if not match:
@@ -146,7 +153,7 @@ def display_number(text):
     return float(match[1]) * (1000 if (match[2] or "").lower() == "khz" else 1)
 
 
-async def reaeq_probe(api, call, state, match):
+async def reaeq_probe(api, call, state, match, *, keep=False):
     """Measure one broad correction with a factory ReaEQ, then restore the chain."""
     baseline = await match.observe(api, call, state)
     if baseline["values"][0] <= 1:
@@ -157,6 +164,7 @@ async def reaeq_probe(api, call, state, match):
     location = dict(track_index=index)
     slot = len(original)
     expected = None
+    retained = False
     try:
         try:
             added = await call("track_fx_add_by_name", **location, fx_name="ReaEQ", position=slot)
@@ -209,15 +217,27 @@ async def reaeq_probe(api, call, state, match):
         objective = [dict(low=0, high=1)]
         if not meters.better(objective, baseline, candidate, baseline, minimum_improvement=0.05):
             return None, "ReaEQ trial did not produce a safe tonal improvement."
+        if keep:
+            fx.check((await call("get_play_state"))["ret"] == 0, "Stop REAPER first.")
+            plugin = await fx.inspect(call, index, slot, names[slot])
+            fx.check(
+                api.same_session(expected, await api.snapshot(call)),
+                "FX chain changed during ReaEQ matching.",
+            )
+            fx.save(api.UNDO, dict(state=trial_state, original_state=state, inserted_eq=plugin))
+            retained = True
         curve = {b: candidate["shape"][b] - baseline["shape"][b] for b in BANDS}
         return dict(
             project=state["project"],
             track_guid=state["tracks"][index]["guid"],
             time_selection=state["analysis_range"],
             correction_db=curve,
-        ), (f"Temporary ReaEQ guide {baseline['values'][0]:.2f} to {candidate['values'][0]:.2f} dB RMS.")
+        ), (
+            f"{'ReaEQ kept' if retained else 'Temporary ReaEQ guide'} "
+            f"{baseline['values'][0]:.2f} to {candidate['values'][0]:.2f} dB RMS."
+        )
     finally:
-        if expected is not None:
+        if expected is not None and not retained:
             fx.check(
                 api.same_session(expected, await api.snapshot(call)),
                 "FX chain changed during the ReaEQ guide. Inspect the temporary ReaEQ before retrying.",
@@ -277,6 +297,13 @@ async def handle(api, request, call):
         reference.get("integrated_lufs"),
         calibrate=request.get("calibrate_eq", True),
     )
+    if processor.casefold() == "reaeq":
+        guide, report = await reaeq_probe(api, call, state, match, keep=True)
+        if guide:
+            reference["last_reaeq_guide"] = guide
+            fx.save(path, reference)
+            report += "\nRoll back removes the ReaEQ instance added by this run."
+        return dict(status="APPLIED" if guide else "NO CHANGES", text=report)
     guide_report = ""
     if request.get("reaeq_guide"):
         fx.check(
