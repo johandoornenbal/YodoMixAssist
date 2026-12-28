@@ -223,17 +223,42 @@ def reading(row, key):
     return f"{value:.2f}" if numeric(value) else "n/a"
 
 
+async def time_selection(call):
+    # TwelveTake 1.17.1 uses GetSet_LoopTimeRange(false, false, ...).
+    # Its two return values are seconds, independent of the loop points.
+    pair = (await call("get_time_selection")).get("ret")
+    require(isinstance(pair, list) and len(pair) == 2 and all(numeric(v) for v in pair)
+            and 0 <= pair[0] <= pair[1], "Invalid REAPER time selection. Check the bridge.")
+    start, end = pair
+    return dict(start_time=start, end_time=end) if end > start else {}
+
+
+async def analysis_range(call, state):
+    # Pin even the empty range so all passes in a run use the same bounds.
+    if "analysis_range" not in state:
+        state["analysis_range"] = await time_selection(call)
+    return state["analysis_range"]
+
+
+def range_label(state):
+    bounds = state.get("analysis_range")
+    if not bounds:
+        return ""
+    return "Time selection {start_time:.3f}–{end_time:.3f} s".format(**bounds)
+
+
 async def measure(call, state):
     require((await call("get_play_state"))["ret"] == 0,
             "Stop REAPER playback and recording before analysing, then try again.")
-    result = await call("measure_tracks", spectrum=True)
+    bounds = await analysis_range(call, state)
+    result = await call("measure_tracks", spectrum=True, **bounds)
     require(not result.get("missing_files"), "REAPER reports missing media. Relink it and analyse again.")
     require(same_session(state, await snapshot(call)), "Mixer changed during analysis. Please retry.")
     rows = result["tracks"]
     count = len(state["tracks"])
     require(len(rows) == count and sorted(r["track_index"] for r in rows) == list(range(count)),
             "Incomplete track measurements. Check the bridge and retry.")
-    return sorted(rows, key=lambda r: r["track_index"]), result.get("note") or ""
+    return sorted(rows, key=lambda r: r["track_index"]), "\n".join(filter(None, (range_label(state), result.get("note"))))
 
 
 async def measure_fx(call, state, index):
@@ -243,10 +268,11 @@ async def measure_fx(call, state, index):
     # The bulk track analyzer excludes the master. Both dedicated tools
     # render the master bus, including processing downstream of the FX.
     row = {}
-    notes = []
+    bounds = await analysis_range(call, state)
+    notes = [range_label(state)] if bounds else []
     for tool in ("measure_loudness", "measure_spectrum"):
         require((await call("get_play_state"))["ret"] == 0, "Stop REAPER before master analysis.")
-        part = await call(tool, track_index=-1)
+        part = await call(tool, track_index=-1, **bounds)
         require(not part.get("missing_files"), "Relink missing media before master analysis.")
         require(not part.get("silent"), "Master output is silent. Check routing and mute.")
         require(same_session(state, await snapshot(call)), "Session changed during master analysis.")
@@ -488,6 +514,15 @@ async def handle(request, call, planner=propose, restoring=False):
     require(action == "apply", "Unknown operation.")
     plan = request["plan"]
     require(same_session(state, plan["state"]), "Project or mixer changed. Preview again.")
+    if not restoring and "analysis_range" in plan["state"]:
+        expected_range = plan["state"]["analysis_range"]
+        current_range = await analysis_range(call, state)
+        require(current_range.keys() == expected_range.keys() and all(
+            math.isclose(v, expected_range[k], abs_tol=1e-7) for k,v in current_range.items()),
+            "Time selection changed. Preview again.")
+        state["analysis_range"] = expected_range
+        if expected_range:
+            heading += "\n" + range_label(state)
     if "fx" in plan:
         async def verify_session():
             require(same_session(state, await snapshot(call)), "Session changed. Preview again.")
@@ -533,6 +568,7 @@ async def handle(request, call, planner=propose, restoring=False):
                 expected["tracks"][e["index"]][e["field"]] = e["value"]
             after_state = await snapshot(call)
             require(same_session(after_state, expected), "Session changed. Analyse again.")
+            after_state["analysis_range"] = await analysis_range(call, state)
             measured_after, note = await measure(call, after_state)
             text += "\n\n"+comparison(tracks, plan["baseline"], measured_after)+"\n"+note
         except Exception as exc:

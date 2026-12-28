@@ -93,6 +93,8 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             return dict(tracks=[track])
         if tool == "get_track":
             return dict(info=dict(track, guid="M", fx_names=[self.name]))
+        if tool == "get_time_selection":
+            return dict(ret=[0, 0])
         if tool == "get_play_state":
             return dict(ret=0)
         if tool == "track_fx_get_list":
@@ -131,12 +133,15 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.getenv("METER_PROBE"), "set METER_PROBE to the built executable")
     async def test_command_render(self):
         names = []
+        selection = [4.25, 41.5]
 
         async def bridge(tool, **kw):
+            if tool == "get_time_selection":
+                return dict(ret=selection)
             if tool == "get_project_length":
                 return dict(ret=45)
             if tool == "render_project":
-                self.assertEqual(kw["end_time"], 30)
+                self.assertEqual([kw["start_time"], kw["end_time"]], selection if selection[1] else [0, 30])
                 self.assertTrue(kw["skip_postprocessing"])
                 names.append(Path(kw["output_path"]))
                 _, l, r = next(item for item in m.signals() if item[0] == "pink")
@@ -157,6 +162,8 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
                 None,
             )
             self.assertIn("AVG tonal match  99.", answer["text"])
+            self.assertIn("Time selection 4.250–41.500", answer["text"])
+            selection[:] = [0, 0]
             result = await m.command(assist, bridge, "Read meter YodoPinkMeter", "ask")
             self.assertIn('"avg": 99.', result["text"])
             self.assertFalse(names[-1].exists())
@@ -205,6 +212,8 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
 
     async def test_choice_and_classifier(self):
         async def bridge(tool, **kw):
+            if tool == "get_time_selection":
+                return dict(ret=[0, 0])
             if tool == "track_fx_get_list":
                 return dict(
                     fx=[

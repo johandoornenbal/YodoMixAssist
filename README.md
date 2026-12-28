@@ -4,6 +4,14 @@ A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the mast
 
 ![Editor with a simulated two-track preview](YodoMixAssist.png)
 
+## Analyse a time selection
+
+Drag across the REAPER timeline to make a **time selection**, stop playback and use the assistant normally. Analyse tracks, balance, processor learning, master analysis, rendered meter readings and optimization use only that interval. Before and after passes use identical bounds. If you change the selection between a measured preview and Apply, preview again. Rollback still works after you move or clear the selection.
+
+A time selection controls what gets measured. Fader, pan and plugin edits still apply throughout the project. Separate loop points, selected items and named regions do not define the range. Live parameter displays can include earlier audio, so use a rendered meter reading for the selection. Very short selections may lack enough audio for loudness or spectrum measurements.
+
+Clear the selection to restore whole-project track and FX analysis and the first 30 seconds for rendered meters.
+
 ## Run a meter-guided mix
 
 Use the full source build and companion installer below. The VST3-only download lacks the separate MeterProbe executable. Save the project, disable automation writes, stop REAPER and leave the mixer and project tab unchanged during a run. Insert your processor in the normal FX chain.
@@ -29,7 +37,7 @@ Use **Teach master meter FX 2** to remember a preferred meter by its REAPER name
 
 ### What gets measured and saved
 
-Each candidate uses a temporary stereo WAV of the first 30 seconds or the shorter project duration, with REAPER render postprocessing skipped. The WAV is removed when the measurement completes. Pick a representative opening section. MeterProbe computes the YodoPinkMeter AVG using the [pinned GPLv3 reference DSP](https://github.com/johandoornenbal/YodoPinkMeter/tree/bb4d573da34486693176a9608415e407470cb99f), fetched and checksum-verified by CMake. It does not poll the live window. Different playback intervals, settings or plugin versions can yield different scores.
+Each candidate uses a temporary stereo WAV of the full time selection, or up to the first 30 seconds when there is no selection, with REAPER render postprocessing skipped. The WAV is removed when the measurement completes. Select a representative passage. MeterProbe computes the YodoPinkMeter AVG using the [pinned GPLv3 reference DSP](https://github.com/johandoornenbal/YodoPinkMeter/tree/bb4d573da34486693176a9608415e407470cb99f), fetched and checksum-verified by CMake. It does not poll the live window. Different playback intervals, settings or plugin versions can yield different scores.
 
 A run tries up to six 1% moves with a 3% limit per control. It reuses previous responses and retains moves only when combined distance improves by more than 0.25, no target gets worse, sample peaks stay below full scale, stereo correlation drops by at most 0.02 and crest factor drops by at most 0.5 dB versus baseline. These are sample-based checks. Listen before committing a preset. The requested score may be unreachable.
 
@@ -95,7 +103,7 @@ Open REAPER, rescan if the **Analyse tracks** button is missing, and enable **Se
 
 1. Save your project. Stop playback, clear solos and leave the project active. Use at least two unmuted tracks containing audio. Disable automation writes.
 2. Type **Can you please balance the tracks?** and click **Preview with Codex** for review. Enter applies the changes immediately. Shift+Enter inserts a line. No separate scan is needed.
-3. REAPER measures post-FX, post-fader track outputs with a whole-project render dry run. Allow time for this to finish. TwelveTake temporarily creates analyzer tracks and sends, then removes them. Avoid editing, switching tabs or starting playback during analysis.
+3. REAPER measures post-FX, post-fader track outputs with a render dry run over the selection or, if empty, the whole project. Allow time for this to finish. TwelveTake temporarily creates analyzer tracks and sends, then removes them. Avoid editing, switching tabs or starting playback during analysis.
 4. Review the proposed values and scroll down for measurements. A plain balance request can produce a labelled local fallback if Codex proposes no edits. It trims louder non-folder tracks toward the median integrated LUFS by at most 3 dB, ignoring differences under 0.5 LU. This is a starting point for listening. Folder outputs include their children.
 5. Click **Apply changes** to commit the reviewed edits. Measured previews run another dry run after applying and show the actual integrated LUFS before and after each track. If the second measurement fails the fader changes remain applied. REAPER Undo reverses edits individually.
 

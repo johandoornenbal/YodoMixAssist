@@ -80,12 +80,12 @@ def write_wave(path, left, right):
         stream.writeframes((np.clip(np.column_stack((left, right)), -1, 1) * 32767).astype("<i2").tobytes())
 
 
-def probe(plugin, audio):
+def probe(plugin, audio, seconds=0):
     fx.check(PROBE.is_file(), "Build and install MeterProbe using build-sign-install-mac.sh.")
     with tempfile.TemporaryDirectory() as work:
         run = subprocess.run(
             [PROBE, plugin, audio, work],
-            timeout=120,
+            timeout=120 + seconds * 2,
             check=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -338,8 +338,8 @@ def load(name):
     return profile, plugin
 
 
-def read(profile, plugin, audio):
-    sample = probe(plugin, audio)
+def read(profile, plugin, audio, seconds):
+    sample = probe(plugin, audio, seconds)
     values = fields(sample, profile["region"], dict(profile["anchors"]))
     if "end" in sample:
         for key, trace in profile.get("traces", {}).items():
@@ -426,15 +426,20 @@ def calibrated(field, value):
 async def render(api, call, state, targets, report=False):
     fx.check((await call("get_play_state"))["ret"] == 0, "Stop REAPER first.")
     fx.check(api.same_session(state, await api.snapshot(call)), "Session changed before render.")
-    duration = (await call("get_project_length"))["ret"]
-    fx.check(fx.finite(duration) and duration >= 1, "Need at least one second of audio.")
+    bounds = await api.analysis_range(call, state)
+    if bounds:
+        start, end = bounds["start_time"], bounds["end_time"]
+    else:
+        duration = (await call("get_project_length"))["ret"]
+        fx.check(fx.finite(duration) and duration >= 1, "Need at least one second of audio.")
+        start, end = 0.0, min(30.0, duration)
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "master.wav"
         result = await call(
             "render_project",
             output_path=str(path),
-            start_time=0.0,
-            end_time=min(30.0, duration),
+            start_time=start,
+            end_time=end,
             skip_postprocessing=True,
         )
         fx.check(
@@ -444,14 +449,14 @@ async def render(api, call, state, targets, report=False):
         values = []
         for target in targets:
             profile, plugin = target["profile"], target["plugin"]
-            readings, sample = read(profile, plugin, path)
+            readings, sample = read(profile, plugin, path, end - start)
             if report:
                 values.append(readings)
             else:
                 key = target["key"]
                 value = calibrated(profile["outputs"][key], readings[key])
                 if plugin != "pink":
-                    repeat, _ = read(profile, plugin, path)
+                    repeat, _ = read(profile, plugin, path, end - start)
                     again = calibrated(profile["outputs"][key], repeat[key])
                     fx.check(abs(again - value) <= 0.2, "Meter reading was not repeatable.")
                 values.append(value)
@@ -460,7 +465,7 @@ async def render(api, call, state, targets, report=False):
             "Silent render or session changed.",
         )
         return dict(
-            seconds=min(30.0, duration),
+            seconds=end - start,
             values=values,
             peak=sample["peak"],
             correlation=sample["correlation"],
@@ -521,7 +526,8 @@ async def optimize(api, call, state, processor, targets):
     await fx.confirm(call, plugin)
     record = dict(state=state, steps=[])
     prior = json.loads(api.UNDO.read_text()) if api.UNDO.exists() else None
-    lines = [f"First 30 s or shorter / {names}", f"Start {current['values']}"]
+    span = api.range_label(state) or "First 30 s or shorter"
+    lines = [f"{span} / {names}", f"Start {current['values']}"]
     attempted = set()
     origin = [p["normalized"] for p in plugin["params"]]
 
@@ -698,7 +704,17 @@ async def master_read(api, call, prompt, teach=None):
         if teach[2]:
             binding[teach[2].lower()] = teach[3]
     title = binding.get("bundle", title)
-    if "output" not in binding and "bundle" not in binding:
+    selection = await api.time_selection(call)
+    # A live display can include audio outside a selection.
+    if selection and "parameter" in binding:
+        return dict(
+            status="METER",
+            text=heading
+            + "\nA live parameter cannot isolate a time selection. Use Read meter "
+            + title
+            + " for a rendered measurement.",
+        )
+    if not selection and "output" not in binding and "bundle" not in binding:
         # REAPER exposes formatted parameter values, but does not indicate
         # which are readouts. Only trust explicit score labels or taught IDs.
         page = await call("get_fx_params", track_index=-1, fx_index=index, offset=0, limit=100)
@@ -742,6 +758,7 @@ async def master_read(api, call, prompt, teach=None):
             text=heading + "\nStop playback and ask again to measure a temporary master render.",
         )
     state = await api.snapshot(call)
+    state["analysis_range"] = selection
     fx.check(state["master"]["fx_names"] == [f["name"] for f in chain], "Master FX changed. Retry.")
     profile_path = METERS / (slug(title) + ".json")
     if not profile_path.exists() and slug(title) != slug(PINK):
@@ -784,9 +801,8 @@ async def master_read(api, call, prompt, teach=None):
     if len(keys) > 1:
         lines.append(f"To select one output, use Teach master meter FX {index + 1} output {keys[0]}.")
     method = "YodoPinkMeter reference DSP" if plugin == "pink" else "Fresh meter instance at default settings"
-    lines.append(
-        f"{method} on the final master render, first {result['seconds']:g} s. The live display can differ."
-    )
+    span = api.range_label(state) or f"first {result['seconds']:g} s"
+    lines.append(f"{method} on the final master render, {span}. The live display can differ.")
     return dict(status="METER", text="\n".join(lines))
 
 
@@ -845,7 +861,9 @@ async def command(api, call, prompt, action):
         return dict(
             status="METER",
             text=describe(profile)
-            + "\nRaw readings / first 30 s or shorter\n"
+            + "\nRaw readings / "
+            + (api.range_label(state) or "first 30 s or shorter")
+            + "\n"
             + json.dumps(result["values"][0], indent=2),
         )
     names = run[2].split(",")

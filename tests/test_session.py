@@ -125,6 +125,8 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
             writes = []
             stop = threading.Event()
             playback = [0]
+            selection = [0,0]
+            master_ranges = []
 
             def bridge():
                 while not stop.wait(.01):
@@ -152,6 +154,7 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                         elif f=="GetSelectedTracks":
                             result.update(tracks=[])
                         elif f in ("MeasureLoudness","MeasureSpectrum"):
+                            master_ranges.append(args[2:4])
                             master_passes.append((f,args[0]))
                             if f=="MeasureLoudness":
                                 result.update(integrated_lufs=-15+knob["normalized"],true_peak_dbtp=-2)
@@ -163,6 +166,8 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                                 rms_dbfs=-19,sample_peak_dbfs=-4,true_peak_dbtp=-3.7,correlation=.85,balance_db=.2,
                                 bands=[dict(hz=125*2**j,dbfs=-23-j*j*.45+knob["normalized"]*j) for j in range(7)]) for i,t in enumerate([track,guitar])])
                         elif f=="GetProjectName": result.update(name="Test.rpp")
+                        elif f=="GetSet_LoopTimeRange":
+                            result.update(ret=selection if args[:2]==[False,False] else [])
                         elif f=="GetPlayState": result.update(ret=playback[0])
                         elif f=="SetMediaTrackInfo_Value":
                             writes.append(args)
@@ -213,6 +218,8 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 for expected in ["125 Hz","RMS","LUFS","Peak","Correlation","L-R"]:
                     self.assertIn(expected, local.get("text",""), local)
                 self.assertTrue(measures[0][0]["spectrum"])
+                self.assertNotIn("start_time",measures[0][0])
+                selection[:] = [12.25,18.75]
                 request=dict(action="preview",prompt="Can you please balance the tracks?")
                 playback[0]=1
                 self.assertIn("Stop REAPER",run(**request)["error"])
@@ -221,6 +228,11 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 self.assertIn("Local balance",response.get("text",""),response)
                 self.assertEqual(len(writes),2)
                 self.assertEqual(response["plan"]["edits"],[dict(index=0,field="volume_db",value=-5)])
+                self.assertIn("Time selection 12.250–18.750",response["text"])
+                selection[:] = [0,0]
+                self.assertIn("selection changed",run(action="apply",plan=response["plan"])["error"])
+                self.assertEqual(len(writes),2)
+                selection[:] = [12.25,18.75]
                 comparison=run(action="apply",plan=response["plan"])
                 self.assertIn("-16.00 → -19.00",comparison.get("text",""),comparison)
                 self.assertEqual(len(measures),3)
@@ -268,6 +280,9 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 result=run(action="apply",plan=response["plan"])
                 self.assertIn("Lessons saved",result.get("text",""),result)
                 self.assertEqual(fx_writes[-1],[-1,0,0,.52])
+                self.assertEqual(master_ranges, [selection]*4)
+                for args in measures[1:]:
+                    self.assertEqual([args[0]["start_time"],args[0]["end_time"]],selection)
                 self.assertEqual(master_passes,[("MeasureLoudness",-1),("MeasureSpectrum",-1)]*2)
                 self.assertIn("Measured change",lessons.read_text())
                 self.assertIn("51.000% to 52.000%",lessons.read_text())
