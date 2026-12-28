@@ -397,6 +397,7 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
                 return dict(ret=[12, 24])
             if tool == "measure_tracks":
                 self.assertEqual(kw, dict(track_indices=[0], spectrum=True, start_time=12, end_time=24))
+                lufs = -18 if active_project == "Reference session" else -22
                 color = 0 if active_project == "Reference session" else 7 - (0.5 - self.values[1]) * 300
                 return dict(
                     tracks=[
@@ -404,6 +405,7 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
                             track_index=0,
                             sample_peak_dbfs=-5,
                             rms_dbfs=-19,
+                            integrated_lufs=lufs,
                             correlation=None,
                             bands=[
                                 dict(hz=int(b), dbfs=-30 + color * (j - 3)) for j, b in enumerate(eq.BANDS)
@@ -413,7 +415,11 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
                 )
             if tool == "track_fx_set_param":
                 writes.append((kw["param_index"], kw["value"]))
-            return await self.bridge(tool, **kw)
+            reply = await self.bridge(tool, **kw)
+            if tool == "get_fx_params":
+                reply["params"][0]["name"] = "Low Freq Tweak"
+                reply["params"][1]["name"] = "Band 1 Gain"
+            return reply
 
         capture = dict(action="capture_reference", reference="Lead Vocal", track=1)
         match = dict(capture, action="match_reference", processor="Michelangelo")
@@ -426,6 +432,8 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             result = await eq.handle(assist, match, bridge)
             self.assertIn("Final tonal distance", result["text"])
             self.assertEqual(result["status"], "APPLIED")
+            self.assertEqual(writes[0][0], 1)
+            self.assertIn("listen +4.00 dB", result["text"])
             self.assertTrue(any("shape_delta" in file.read_text() for file in m.PROCESSORS.glob("*.json")))
             await assist.rollback(bridge)
             self.assertEqual(self.values, [0.5, 0.5])

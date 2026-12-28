@@ -33,7 +33,7 @@ In **Assistant**, write multiline instructions and click **Run assistant** or pr
 2. Select the target passage. You can open a different project after capture and use the same reference. Select the saved reference, enter the target track number and the name of its inserted EQ, then click **Match reference**. If the track has two instances, add the slot to the plugin name, such as **Michelangelo FX 2**.
 3. Listen to the result. The report shows the measured tonal distance before and after the trials. The retained settings are visible in REAPER. **Roll back last edit** restores the whole run if the project and controls still match.
 
-The companion measures each track after its FX and fader, and compares level-normalized octave balance from 125 Hz to 8 kHz. Time selections control the passage measured. EQ changes apply to the entire track. Use comparable, audible passages and disable automation writes while the assistant runs.
+The companion measures each track after its FX and fader, and compares level-normalized octave balance from 125 Hz to 8 kHz. The report shows the measured LUFS and gain difference for a level-matched listen when both passages have LUFS readings. The EQ match leaves the track faders alone. Time selections control the passage measured. EQ changes apply to the entire track. Use comparable, audible passages and disable automation writes while the assistant runs.
 
 Saved profiles contain the measured spectrum and source project, track and time range. They live under `~/Documents/REAPER Media/YodoMixAssist/References/`. You can capture a profile from another project by opening it in REAPER first. Reference capture and matching run locally without Codex calls.
 

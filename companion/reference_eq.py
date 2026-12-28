@@ -54,9 +54,10 @@ async def measure_track(api, call, state, number):
 
 
 class Match:
-    def __init__(self, number, reference):
+    def __init__(self, number, reference, reference_lufs=None):
         self.number = number
         self.reference = reference
+        self.reference_lufs = reference_lufs
 
     def distance(self, shape):
         return math.sqrt(statistics.mean((shape[b] - self.reference[b]) ** 2 for b in BANDS))
@@ -70,6 +71,7 @@ class Match:
         return dict(
             values=[self.distance(shape)],
             shape=shape,
+            lufs=row.get("integrated_lufs"),
             peak=10 ** (peak / 20),
             crest=peak - rms,
             correlation=row.get("correlation"),
@@ -82,6 +84,15 @@ class Match:
             fx.editable(parameter)
             and bool(re.search(r"gain|freq|shelf|bell|\bq\b", name))
             and not re.search(r"input|output|trim|drive|saturat|mix|wet|makeup|make.up", name)
+        )
+
+    def level_report(self, target):
+        if not (fx.finite(self.reference_lufs) and fx.finite(target)):
+            return "Tone comparison removes overall level. Recapture the reference if you need a LUFS comparison."
+        difference = self.reference_lufs - target
+        return (
+            f"Reference {self.reference_lufs:.2f} LUFS / target {target:.2f} LUFS. "
+            f"Gain difference for a level-matched listen {difference:+.2f} dB."
         )
 
     def rank(self, current, history, parameter, delta, position):
@@ -112,7 +123,7 @@ async def handle(api, request, call):
     source = track(state, number)
     if action == "capture_reference":
         fx.check(not path.exists(), "A reference with this name already exists. Use a new name.")
-        _, shape = await measure_track(api, call, state, number)
+        measurement, shape = await measure_track(api, call, state, number)
         fx.save(
             path,
             dict(
@@ -123,6 +134,7 @@ async def handle(api, request, call):
                 track_guid=source["guid"],
                 time_selection=state["analysis_range"],
                 shape=shape,
+                integrated_lufs=measurement.get("integrated_lufs"),
             ),
         )
         return dict(
@@ -147,5 +159,5 @@ async def handle(api, request, call):
         state,
         f"{processor} on track {number}",
         [dict(profile={"name": "Reference EQ"}, key="distance_db", low=0, high=1)],
-        match=Match(number, reference["shape"]),
+        match=Match(number, reference["shape"], reference.get("integrated_lufs")),
     )

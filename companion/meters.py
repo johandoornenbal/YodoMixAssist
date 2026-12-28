@@ -623,6 +623,8 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                         break
                 if match:
                     rank = match.rank(current, history, i, delta, p["normalized"])
+                    # A gain move can shape a flat band where frequency and Q alone cannot.
+                    tie = int("gain" in p["name"].casefold())
                 choices.append((rank, tie, i, delta))
         if not choices:
             stop_reason = "No eligible moves remain."
@@ -707,6 +709,7 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                     fx.save(api.UNDO, prior)
     if match:
         lines.append(f"Final tonal distance {current['values'][0]:.2f} dB RMS")
+        lines.append(match.level_report(current["lufs"]))
     else:
         lines.append(f"Final {current['values']}")
     lines.append(
