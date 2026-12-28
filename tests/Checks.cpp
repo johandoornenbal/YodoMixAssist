@@ -59,7 +59,8 @@ int main(int argc,char** argv) {
         }
         if(argc>2 && String(argv[2])=="--fixture") {
             if(!preview || !apply || apply->isEnabled()) return 4;
-            if(!prompt || !prompt->keyPressed(KeyPress(KeyPress::returnKey))) return 6;
+            if(!prompt) return 6;
+            preview->onClick();
             for(int n=0;n<200 && !apply->isEnabled();++n) {
                 Thread::sleep(50);
                 Timer::callPendingTimersSynchronously();

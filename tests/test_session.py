@@ -69,7 +69,7 @@ class Session(unittest.TestCase):
     def test_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("assist.py", "schema.json", "fx_learning.py", "fx_schema.json"):
+            for name in ("assist.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json"):
                 copy(ROOT / "companion" / name, root)
             fake = root / "codex"
             fake.write_text("""#!/bin/sh
@@ -82,6 +82,15 @@ echo "--------" >&2
 echo "$@" > "$REAPER_BRIDGE_DIR/codex-args"
 input=$(cat)
 while [ "$1" != "-o" ]; do shift; done
+if echo "$input" | grep -q "Classify"; then
+    if echo "$input" | grep -q 'capital of France'; then
+        echo "$input" | grep -q 'reply briefly' || exit 8
+        echo '{"intent":"chat","answer":"Paris"}' > "$2"
+        exit 0
+    fi
+    echo '{"intent":"edit","answer":""}' > "$2"
+    exit 0
+fi
 if echo "$input" | grep -q 'Michelangelo'; then
     echo "$input" | grep -q 'Saturation' || exit 6
     echo "$input" | grep -q 'pink_estimate' || exit 7
@@ -103,7 +112,7 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
             if fixture:
                 folder=root/"Library/Application Support/YodoMixAssist"
                 folder.mkdir(parents=True)
-                for name in ("assist.py", "schema.json", "fx_learning.py", "fx_schema.json", "codex"):
+                for name in ("assist.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json", "codex"):
                     copy(root/name,folder)
                 (folder/"venv").symlink_to(sys.prefix)
             guitar=dict(track,index=1,name="Guitar L",guid="B")
@@ -266,6 +275,43 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
                 response=run(action="preview",prompt="Learn Michelangelo on the master track, first plugin")
                 self.assertEqual(response["plan"]["fx"]["track_index"],-1)
                 self.assertEqual(len(fx_writes),2)
+                media = lessons.parent
+                skills = media / "YodoMixAssist Skills.json"
+                self.assertEqual(len(json.loads(skills.read_text())), 2)
+                self.assertEqual(run(action="ask", prompt="Remember: reply briefly")["status"], "SAVED")
+                counts = len(measures), len(master_passes), len(fx_writes), len(writes)
+                answer = run(action="ask", prompt="What is the capital of France?", measure=True)
+                self.assertEqual(answer.get("text"), "Paris", answer)
+                self.assertEqual(counts, (len(measures), len(master_passes), len(fx_writes), len(writes)))
+                result = run(action="ask", prompt="Learn Michelangelo on master")
+                self.assertEqual(result.get("status"), "APPLIED", result)
+                self.assertAlmostEqual(knob["normalized"], .53)
+                knob["normalized"] = .55
+                self.assertIn("Unexpected FX", run(action="ask", prompt="roll back")["error"])
+                knob["normalized"] = .53
+                self.assertEqual(run(action="ask", prompt="roll back")["status"], "RESTORED")
+                self.assertAlmostEqual(knob["normalized"], .52)
+                track.update(volume_db=-3.1234, pan=.12)
+                result = run(action="ask", prompt="Lower lead vocal and pan left")
+                self.assertEqual(result.get("status"), "APPLIED", result)
+                self.assertAlmostEqual(track["pan"], -.3)
+                skills.write_text("[]")
+                sweep = dict(action="ask", prompt="Learn all controls of Michelangelo on master")
+                result = run(**sweep)
+                self.assertEqual(result.get("status"), "LEARNING", result)
+                self.assertAlmostEqual(knob["normalized"], .52)
+                self.assertEqual(len(json.loads(skills.read_text())), 1)
+                count = len(fx_writes)
+                self.assertIn("0 unmeasured", run(**sweep)["text"])
+                self.assertEqual(len(fx_writes), count)
+                track["pan"] = .4
+                self.assertIn("changed", run(action="ask", prompt="undo")["error"])
+                track["pan"] = -.3
+                result = run(action="ask", prompt="rollback")
+                self.assertEqual(result.get("status"), "RESTORED", result)
+                self.assertAlmostEqual(track["volume_db"], -3.1234)
+                self.assertAlmostEqual(track["pan"], .12)
+                self.assertIn("No saved", run(action="ask", prompt="undo")["error"])
             finally:
                 stop.set()
                 thread.join()

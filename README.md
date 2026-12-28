@@ -4,6 +4,24 @@ A stereo VST3 for REAPER on Apple Silicon. Insert it once at the end of the mast
 
 ![Editor with a simulated two-track preview](YodoMixAssist.png)
 
+## Run a request or teach a preference
+
+Update both the plugin and companion using the commands below. Save the project, stop playback, clear solos and disable automation writes before mix requests. Keep the same project open and unchanged until the request finishes.
+
+| Type this and press Enter | What happens |
+| --- | --- |
+| What does LUFS mean? | Codex answers general questions without reading tracks or rendering audio. |
+| Remember: prefer gentle cuts and explain changes briefly | Saves guidance for later requests across projects. Use **show preferences** to review it or **forget preferences** to clear it. |
+| Balance the tracks | Measures the mix and applies validated changes immediately. Play the session to hear them. Click **Preview with Codex** instead of pressing Enter for manual review. |
+| Roll back | Restores the latest assistant edit, including all fader and pan moves in that request or one FX control. **Undo** and **revert** also work. |
+| Learn all controls of Michelangelo on master | Runs temporary trials on eligible continuous controls. Each trial moves one control by 1% of its range, measures the output and restores it before continuing. |
+
+Codex classifies ordinary requests using your prompt and saved preferences before receiving session data. Classification can be wrong. Use Preview when unsure. Preferences guide the model and cannot change the companion's limits. A request to analyse the session runs a local report. A general question does not inherit measurements from the previous report.
+
+A sweep can take many full renders. It skips previously measured controls for the same plugin name and layout. Repeat the command to resume. Each result describes one operating point with the current source and downstream effects. It cannot characterize every setting, mode or control interaction. If a trial is interrupted, check the control and try **roll back** before continuing.
+
+The companion keeps one rollback record across projects in its application support directory. The record survives a restart. Rollback checks project name, track IDs, mixer state and, for FX, the control layout and values. If the state has changed or a write fails, inspect the project and REAPER undo history. Completed sweeps preserve the previous rollback record. Rolling back leaves the measured lessons intact.
+
 ## Choose a Codex model
 
 Version 0.3 needs both the VST3 and companion update. Quit REAPER and run these commands from your checkout.
@@ -16,7 +34,7 @@ bash scripts/setup-assistant-mac.sh
 
 - **Model** starts at CLI default. Pick a model or type a model ID and press Return. The installer reads the installed Codex CLI catalog and falls back to its bundled list if needed. Availability depends on your account. Refresh the list after updating Codex by rerunning the companion installer and reopening the editor.
 - **Reasoning** offers Default and the supported choices among Low, Medium, High and Extra High. For an unknown model the CLI validates support. Default leaves the effort unset. Higher effort may take longer.
-- **Last preview** shows the model and effort reported by the Codex CLI startup banner for that preview. The CLI cannot independently confirm backend routing. Missing model metadata displays “Model unreported”. Scan, Analyse and Apply run locally.
+- **Last request** shows the model and effort reported by the Codex CLI startup banner for that preview. The CLI cannot independently confirm backend routing. Missing model metadata displays “Model unreported”. Scan, Analyse and Apply run locally.
 
 Settings are saved with the plugin instance in the REAPER project. Changing a setting clears the pending proposal. Preview again before applying. Both mixer and FX previews use the same choices. The companion retains its isolated CLI configuration and never edits your Codex preferences.
 
@@ -36,7 +54,7 @@ Settings are saved with the plugin instance in the REAPER project. Changing a se
 
 Only enabled, online track FX with up to 256 controls are inspected. Apply requires a verified 0–1 native range and skips known toggles, stepped parameters and utility controls. Some plugins expose no usable controls. Avoid editing the FX chain during review, especially swapping identically named instances.
 
-The companion keeps up to 200 observations in `~/Library/Application Support/YodoMixAssist/fx-observations.json`. Delete that file with REAPER closed to forget them. A named FX preview sends Codex the instruction, track label, plugin name, parameter labels and values, numerical measurements and up to 12 matching observations. Raw audio and plugin state chunks stay out of the prompt.
+The companion stores measurements in `~/Documents/REAPER Media/YodoMixAssist Skills.json` and preferences in `YodoMixAssist Preferences.json` beside the lesson log. If the skills file is absent, it imports the old `~/Library/Application Support/YodoMixAssist/fx-observations.json` history on the next save. To clear measurements, replace the skills file contents with `[]` while REAPER is closed. A named FX preview sends Codex the instruction, track label, plugin name, parameter labels and values, numerical measurements each measured control’s latest response and up to 12 detailed matching observations. Raw audio and plugin state chunks stay out of the prompt.
 
 ## REAPER setup
 
@@ -45,12 +63,12 @@ Open REAPER, rescan if the **Analyse tracks** button is missing, and enable **Se
 ## Balance a session
 
 1. Save your project. Stop playback, clear solos and leave the project active. Use at least two unmuted tracks containing audio. Disable automation writes.
-2. Type **Can you please balance the tracks?** and press **Enter** or click **Preview with Codex**. Shift+Enter inserts a line. No separate scan is needed.
+2. Type **Can you please balance the tracks?** and click **Preview with Codex** for review. Enter applies the changes immediately. Shift+Enter inserts a line. No separate scan is needed.
 3. REAPER measures post-FX, post-fader track outputs with a whole-project render dry run. Allow time for this to finish. TwelveTake temporarily creates analyzer tracks and sends, then removes them. Avoid editing, switching tabs or starting playback during analysis.
 4. Review the proposed values and scroll down for measurements. A plain balance request can produce a labelled local fallback if Codex proposes no edits. It trims louder non-folder tracks toward the median integrated LUFS by at most 3 dB, ignoring differences under 0.5 LU. This is a starting point for listening. Folder outputs include their children.
 5. Click **Apply changes** to commit the reviewed edits. Measured previews run another dry run after applying and show the actual integrated LUFS before and after each track. If the second measurement fails the fader changes remain applied. REAPER Undo reverses edits individually.
 
-**Analyse tracks** runs locally without Codex. The report includes integrated LUFS, RMS, sample and true peaks, octave-band levels, stereo correlation and left-minus-right balance (positive means louder left). Missing or undefined values show as n/a. If the analyzer is unavailable rerun the companion installer with REAPER closed. The next preview after analysis measures again for fresh data. **Scan tracks** skips measurements. Direct requests such as “Lower track 1 by 2 dB” can still use the quick preview without rendering. Balance, loudness, spectrum and stereo prompts trigger measurement automatically.
+**Analyse tracks** runs locally without Codex. The report includes integrated LUFS, RMS, sample and true peaks, octave-band levels, stereo correlation and left-minus-right balance (positive means louder left). Missing or undefined values show as n/a. If the analyzer is unavailable rerun the companion installer with REAPER closed. The next mix edit preview after analysis measures again for fresh data. **Scan tracks** skips measurements. Direct requests such as “Lower track 1 by 2 dB” can still use the quick preview without rendering. Balance, loudness, spectrum and stereo prompts trigger measurement automatically.
 
 **Apply changes** stays disabled for reports, advice, unchanged values and incomplete previews. Look for **REVIEW** and concrete targets before applying. If a track is silent, check the media, mute state and routing. A balance request needs usable LUFS readings.
 

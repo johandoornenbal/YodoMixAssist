@@ -182,7 +182,7 @@ public:
         right.setBounds(677,379,248,190);
         scan.onClick=[this]{ includeAnalysis=false; send("scan"); };
         analyse.onClick=[this]{ send("analyse"); };
-        prompt.onReturnKey=[this]{ if(prompt.getText().trim().isNotEmpty()) send("preview"); };
+        prompt.onReturnKey=[this]{ if(prompt.getText().trim().isNotEmpty()) send("ask"); };
         preview.onClick=[this]{ send("preview"); };
         apply.onClick=[this]{ if(plan.isObject()) send("apply"); };
         clear.onClick=[this]{ includeAnalysis=false; prompt.clear(); reset(); };
@@ -199,7 +199,7 @@ public:
     }
     void reset() {
         plan=var();
-        show("READY","Stop REAPER and choose Analyse tracks for a local report.\n\nTry: Can you please balance the tracks?\nEnter previews changes. Shift + Enter adds a line. Apply is available after a preview proposes edits.");
+        show("READY","Stop REAPER and choose Analyse tracks for a local report.\n\nTry: Can you please balance the tracks?\nEnter runs requests and applies edits. Type roll back to revert. Shift + Enter adds a line. Apply is available after a preview proposes edits.");
     }
     void show(String label,String text) {
         status=label;
@@ -226,7 +226,7 @@ public:
         var request(new DynamicObject());
         auto* obj=request.getDynamicObject();
         obj->setProperty("action",action);
-        awaitingPreview=action=="preview";
+        awaitingPreview=action=="preview" || action=="ask";
         if(awaitingPreview) {
             obj->setProperty("prompt",prompt.getText().trim());
             obj->setProperty("model",modelId());
@@ -240,12 +240,13 @@ public:
         if(!exchange.replaceWithText(JSON::toString(request,true,16))
            || !helper.start(StringArray{python.getFullPathName(),script.getFullPathName(),exchange.getFullPathName()},0)) {
             exchange.deleteFile();
-            if(awaitingPreview) lastRun="Preview failed";
+            if(awaitingPreview) lastRun="Request failed";
             show("SETUP","Could not start the companion. Rerun scripts/setup-assistant-mac.sh.");
             return;
         }
         busy=true;
         show("WORKING",action=="analyse"?"Measuring post-fader audio locally. Keep REAPER stopped during the render dry run.":
+             action=="ask"?"Running request. Mix edits apply automatically. Keep REAPER stopped.":
              action=="preview"?"Preparing a preview. Balance requests measure audio first. Please keep this project open and stopped.":
              action=="apply"?"Checking the session and applying edits. Measured previews also run a second analysis...":"Reading REAPER tracks locally...");
     }
@@ -267,7 +268,7 @@ public:
             lastRun=info.getProperty("model","Model unreported").toString();
             if(info.hasProperty("effort"))
                 lastRun+="    /    "+info["effort"].toString();
-            if(answer.hasProperty("error")) lastRun="Preview failed";
+            if(answer.hasProperty("error")) lastRun="Request failed";
             awaitingPreview=false;
         }
         if(revision!=mix.restored.load()) {
@@ -299,14 +300,14 @@ public:
         g.setColour(cream.withAlpha(.15f)); g.fillRect(654,88,1,516);
         label("MODEL",30,86,68,14,gold);
         label("REASONING",382,86,90,14,gold);
-        label("LAST PREVIEW    /    "+lastRun,30,614,894,15,cream);
+        label("LAST REQUEST    /    "+lastRun,30,614,894,15,cream);
         label("MIX INSTRUCTION",30,139,240,15,gold);
-        label("ENTER   /   PREVIEW",401,139,231,13,sage,Justification::centredRight);
+        label("ENTER   /   RUN + APPLY",401,139,231,13,sage,Justification::centredRight);
         label("SESSION   /   PREVIEW",30,327,260,15,gold);
         label(status,390,327,242,14,sage,Justification::centredRight);
         label("MASTER   /   STEREO",677,139,248,15,gold,Justification::centred);
         label("SAMPLE PEAK     /     dBFS",676,575,250,13,sage,Justification::centred);
-        label("Preview sends instructions, track names, settings and available measurements to Codex. Audio stays local.",30,648,900,14,sage);
+        label("Codex receives prompts and preferences. Mix requests may include track data and measurements. Audio stays local.",30,648,900,14,sage);
     }
 };
 AudioProcessorEditor* MixProcessor::createEditor() { return new MixEditor(*this); }

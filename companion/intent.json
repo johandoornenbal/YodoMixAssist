@@ -1,0 +1,7 @@
+{
+  "type":"object","additionalProperties":false,"required":["intent","answer"],
+  "properties":{
+    "intent":{"type":"string","enum":["chat","inspect","measure","edit"]},
+    "answer":{"type":"string"}
+  }
+}
