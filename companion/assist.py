@@ -603,7 +603,7 @@ async def main(request):
 
         if request["action"] in ("capture_reference", "match_reference"):
             import reference_eq
-            return await reference_eq.handle(sys.modules[__name__], request, call)
+            return await reference_eq.handle(sys.modules[__name__], {"reaeq_guide": True, **request}, call)
         if request["action"] == "rollback":
             return await rollback(call)
         if request["action"] not in ("preview", "ask"):

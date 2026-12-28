@@ -624,7 +624,9 @@ async def optimize(api, call, state, processor, targets, *, planner=None, prompt
                 if match:
                     rank = match.rank(current, history, i, delta, p["normalized"])
                     # A gain move can shape a flat band where frequency and Q alone cannot.
-                    tie = int("gain" in p["name"].casefold())
+                    tie = 10 * int("gain" in p["name"].casefold()) + match.guide_priority(
+                        p, delta, plugin["params"]
+                    )
                 choices.append((rank, tie, i, delta))
         if not choices:
             stop_reason = "No eligible moves remain."

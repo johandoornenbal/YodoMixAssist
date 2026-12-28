@@ -58,6 +58,8 @@ class Match:
         self.number = number
         self.reference = reference
         self.reference_lufs = reference_lufs
+        self.guide = None
+        self.guide_correction = {}
 
     def distance(self, shape):
         return math.sqrt(statistics.mean((shape[b] - self.reference[b]) ** 2 for b in BANDS))
@@ -95,6 +97,26 @@ class Match:
             f"Gain difference for a level-matched listen {difference:+.2f} dB."
         )
 
+    def guide_priority(self, parameter, delta, params):
+        if self.guide is None or "gain" not in parameter["name"].lower():
+            return 0
+        # Use a paired frequency readout when the target EQ labels its bands.
+        prefix = parameter["name"].lower().split("gain", 1)[0].strip(" -_")
+        if not prefix:
+            return 0
+        frequency = next(
+            (
+                display_number(p.get("display", ""))
+                for p in params
+                if p["name"].lower().startswith(prefix + " ") and "freq" in p["name"].lower()
+            ),
+            None,
+        )
+        if not frequency or frequency <= 0:
+            return 0
+        band = min(BANDS, key=lambda b: abs(math.log(frequency / float(b))))
+        return math.copysign(1, delta) * self.guide_correction[band]
+
     def rank(self, current, history, parameter, delta, position):
         samples = [item for item in history if item["parameter"] == parameter and item.get("shape_delta")]
         if not samples:
@@ -108,7 +130,102 @@ class Match:
         predicted = {
             b: current["shape"][b] + sample["shape_delta"][b] * delta / sample["delta"] for b in BANDS
         }
-        return current["values"][0] - self.distance(predicted)
+        improvement = current["values"][0] - self.distance(predicted)
+        if self.guide is not None and improvement > 0:
+            previous = sum((current["shape"][b] - self.guide[b]) ** 2 for b in BANDS)
+            remaining = sum((predicted[b] - self.guide[b]) ** 2 for b in BANDS)
+            improvement += 0.25 * (math.sqrt(previous / len(BANDS)) - math.sqrt(remaining / len(BANDS)))
+        return improvement
+
+
+def display_number(text):
+    match = re.fullmatch(r"\s*([-+]?\d+(?:\.\d+)?)\s*(kHz|Hz|dB)?\s*", text, re.I)
+    if not match:
+        return None
+    return float(match[1]) * (1000 if (match[2] or "").lower() == "khz" else 1)
+
+
+async def reaeq_probe(api, call, state, match):
+    """Measure one broad correction with a factory ReaEQ, then restore the chain."""
+    baseline = await match.observe(api, call, state)
+    if baseline["values"][0] <= 1:
+        return None, "ReaEQ guide skipped. The starting tone is already within target."
+
+    index = match.number - 1
+    original = state["tracks"][index]["fx_names"]
+    location = dict(track_index=index)
+    slot = len(original)
+    expected = None
+    try:
+        try:
+            added = await call("track_fx_add_by_name", **location, fx_name="ReaEQ", position=slot)
+        except ValueError as exc:
+            fx.check(
+                api.same_session(state, await api.snapshot(call)),
+                "ReaEQ insertion could not be verified. Inspect the FX chain before retrying.",
+            )
+            return None, f"ReaEQ guide unavailable. {exc}"
+        trial_state = await api.snapshot(call)
+        names = trial_state["tracks"][index]["fx_names"]
+        fx.check(
+            added["fx_index"] == slot
+            and names[:slot] == original
+            and len(names) == slot + 1
+            and re.search(r"\bReaEQ\b", names[slot], re.I),
+            "Temporary ReaEQ could not be identified. Inspect the target FX chain.",
+        )
+        expected = trial_state
+        trial_state["analysis_range"] = state["analysis_range"]
+        temporary = await fx.inspect(call, index, slot, names[slot])
+        changes = []
+        frequency = None
+        for parameter in temporary["params"]:
+            label = parameter["name"].lower()
+            if "freq" in label:
+                frequency = display_number(parameter.get("display", ""))
+            elif "gain" in label and frequency and fx.editable(parameter):
+                band = min(BANDS, key=lambda b: abs(math.log(frequency / float(b))))
+                correction = round(max(-3, min(3, match.reference[band] - baseline["shape"][band])), 1)
+                if abs(correction) >= 0.5:
+                    changes.append((parameter["index"], correction))
+                frequency = None
+        if not changes:
+            return None, "ReaEQ guide skipped. No usable band controls were found."
+        for parameter, gain in changes:
+            fx.check(
+                api.same_session(expected, await api.snapshot(call))
+                and (await call("get_play_state"))["ret"] == 0,
+                "REAPER changed during the ReaEQ guide.",
+            )
+            applied = await call(
+                "set_fx_param", **location, fx_index=slot, param=parameter, value=f"{gain:.1f} dB"
+            )
+            actual = display_number(applied.get("display", ""))
+            fx.check(
+                fx.finite(actual) and abs(actual - gain) <= 0.15, "Could not verify temporary ReaEQ gain."
+            )
+        candidate = await match.observe(api, call, trial_state)
+        objective = [dict(low=0, high=1)]
+        if not meters.better(objective, baseline, candidate, baseline, minimum_improvement=0.05):
+            return None, "ReaEQ trial did not produce a safe tonal improvement."
+        curve = {b: candidate["shape"][b] - baseline["shape"][b] for b in BANDS}
+        return dict(
+            project=state["project"],
+            track_guid=state["tracks"][index]["guid"],
+            time_selection=state["analysis_range"],
+            correction_db=curve,
+        ), (f"Temporary ReaEQ guide {baseline['values'][0]:.2f} to {candidate['values'][0]:.2f} dB RMS.")
+    finally:
+        if expected is not None:
+            fx.check(
+                api.same_session(expected, await api.snapshot(call)),
+                "FX chain changed during the ReaEQ guide. Inspect the temporary ReaEQ before retrying.",
+            )
+            await call("track_fx_delete", **location, fx_index=slot)
+            fx.check(
+                api.same_session(state, await api.snapshot(call)),
+                "Temporary ReaEQ cleanup could not be verified. Inspect the target FX chain.",
+            )
 
 
 async def handle(api, request, call):
@@ -153,11 +270,28 @@ async def handle(api, request, call):
         processor and not re.search(r"\b(?:master|track\s*#?\s*\d+)\b", processor, re.I),
         "Enter the EQ name. The target track is selected separately.",
     )
-    return await meters.optimize(
+    match = Match(number, reference["shape"], reference.get("integrated_lufs"))
+    guide_report = ""
+    if request.get("reaeq_guide"):
+        fx.check(
+            await fx.discover(f"{processor} on track {number}", state["tracks"], state["master"], call),
+            "Insert the target EQ on the track first.",
+        )
+        guide, guide_report = await reaeq_probe(api, call, state, match)
+        if guide:
+            reference["last_reaeq_guide"] = guide
+            fx.save(path, reference)
+            _, shape = await measure_track(api, call, state, number)
+            match.guide_correction = guide["correction_db"]
+            match.guide = {band: shape[band] + guide["correction_db"][band] for band in BANDS}
+    result = await meters.optimize(
         api,
         call,
         state,
         f"{processor} on track {number}",
         [dict(profile={"name": "Reference EQ"}, key="distance_db", low=0, high=1)],
-        match=Match(number, reference["shape"], reference.get("integrated_lufs")),
+        match=match,
     )
+    if guide_report:
+        result["text"] = guide_report + "\n" + result["text"]
+    return result

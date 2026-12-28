@@ -441,6 +441,75 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
             await eq.handle(assist, match, bridge)
             self.assertEqual(writes[0], (1, 0.49))
 
+    async def test_temporary_reaeq_is_removed_and_guide_is_measured(self):
+        import reference_eq as eq
+
+        state = self.state
+        chain = [self.name]
+        state["tracks"][0]["fx_names"] = list(chain)
+        state["analysis_range"] = {"start_time": 12, "end_time": 24}
+        gain = 0
+
+        async def bridge(tool, **kw):
+            nonlocal gain
+            if tool == "get_all_tracks":
+                rows = (await self.bridge(tool))["tracks"]
+                rows[0]["fx_names"] = list(chain)
+                return dict(tracks=rows)
+            if tool == "track_fx_add_by_name":
+                self.assertEqual(kw["position"], 1)
+                chain.append("VST: ReaEQ (Cockos)")
+                return dict(fx_index=1)
+            if tool == "track_fx_get_list":
+                return dict(
+                    fx=[dict(name=n, index=i, enabled=True, offline=False) for i, n in enumerate(chain)]
+                )
+            if tool == "get_fx_params":
+                return dict(
+                    fx_name=chain[1],
+                    total=2,
+                    truncated=False,
+                    params=[
+                        dict(index=0, name="Freq-Band 1", normalized=0.5, display="1 kHz", toggle=False),
+                        dict(index=1, name="Gain-Band 1", normalized=0.5, display="0 dB", toggle=False),
+                    ],
+                )
+            if tool == "set_fx_param":
+                self.assertEqual(kw["fx_index"], 1)
+                gain = eq.display_number(kw["value"])
+                return dict(display=kw["value"])
+            if tool == "track_fx_delete":
+                self.assertEqual(kw["fx_index"], 1)
+                chain.pop()
+                return {}
+            return await self.bridge(tool, **kw)
+
+        goal = dict.fromkeys(eq.BANDS, 0)
+        goal["1000"] = 3
+        match = eq.Match(1, goal)
+
+        async def observe(api, call, current):
+            if gain:
+                self.assertEqual(current["analysis_range"], state["analysis_range"])
+            shape = dict.fromkeys(eq.BANDS, 0)
+            shape["1000"] = gain
+            return dict(values=[4 if gain == 0 else 1], shape=shape, peak=0.5, crest=10, correlation=None)
+
+        with patch.object(match, "observe", side_effect=observe):
+            guide, report = await eq.reaeq_probe(assist, bridge, state, match)
+        self.assertIn("4.00 to 1.00", report)
+        self.assertEqual(guide["correction_db"]["1000"], 3)
+        self.assertEqual(chain, [self.name])
+        self.assertFalse(assist.UNDO.exists())
+
+        gain = 0
+        with patch.object(
+            match, "observe", side_effect=[await observe(None, None, state), ValueError("render failed")]
+        ):
+            with self.assertRaisesRegex(ValueError, "render failed"):
+                await eq.reaeq_probe(assist, bridge, state, match)
+        self.assertEqual(chain, [self.name])
+
     async def test_group_undo(self):
         result = await self.run_trial()
         self.assertIn("reverted", result["text"])
