@@ -543,6 +543,40 @@ class Optimization(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chain, [self.name])
         self.assertFalse(assist.UNDO.exists())
 
+    async def test_fx_availability_checks_reaper_without_codex(self):
+        async def bridge(tool, **kw):
+            if tool == "track_fx_get_list":
+                self.assertEqual(kw, {"track_index": 0})
+                return dict(fx=[dict(name=self.name, index=0, enabled=False, offline=False)])
+            self.assertIn(tool, ("get_project_name", "get_all_tracks", "get_track"))
+            return await self.bridge(tool, **kw)
+
+        for prompt in (
+            "Is Michelangelo loaded on Track 1?",
+            "Can you check whether Michelangelo is loaded on track 1?",
+        ):
+            reply = await assist.dispatch(dict(action="ask", prompt=prompt), bridge, None)
+            self.assertIn("Michelangelo (Test) / Bypassed", reply["text"])
+            self.assertNotIn("absent", reply["text"])
+        missing = await assist.dispatch(
+            dict(action="ask", prompt="Is ReaEQ loaded on Track 1?"), bridge, None
+        )
+        self.assertIn("ReaEQ is absent", missing["text"])
+
+    async def test_classification_receives_live_session_context(self):
+        def planner(prompt, tracks, *, classify):
+            self.assertTrue(classify)
+            self.assertEqual(tracks[0]["index"], -1)
+            self.assertEqual(tracks[0]["fx_names"], [self.name])
+            return dict(intent="fx_inspect", answer="")
+
+        reply = await assist.dispatch(
+            dict(action="ask", prompt="Could you tell me what effects are running on the master?"),
+            self.bridge,
+            planner,
+        )
+        self.assertIn("Michelangelo (Test) / Enabled", reply["text"])
+
     async def test_group_undo(self):
         result = await self.run_trial()
         self.assertIn("reverted", result["text"])

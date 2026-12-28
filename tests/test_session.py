@@ -69,7 +69,7 @@ class Session(unittest.TestCase):
     def test_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("assist.py", "meters.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json"):
+            for name in ("assist.py", "reaper-skill.md", "meters.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json"):
                 copy(ROOT / "companion" / name, root)
             fake = root / "codex"
             fake.write_text("""#!/bin/sh
@@ -83,6 +83,8 @@ echo "$@" > "$REAPER_BRIDGE_DIR/codex-args"
 input=$(cat)
 while [ "$1" != "-o" ]; do shift; done
 if echo "$input" | grep -q "Classify"; then
+    echo "$input" | grep -q "REAPER bridge workflow" || exit 9
+    echo "$input" | grep -q '"location": "Master"' || exit 10
     if echo "$input" | grep -q 'capital of France'; then
         echo "$input" | grep -q 'reply briefly' || exit 8
         echo '{"intent":"chat","answer":"Paris"}' > "$2"
@@ -91,7 +93,7 @@ if echo "$input" | grep -q "Classify"; then
     echo '{"intent":"edit","answer":""}' > "$2"
     exit 0
 fi
-if echo "$input" | grep -q 'Michelangelo'; then
+if echo "$input" | grep -q 'You are reviewing one named REAPER'; then
     echo "$input" | grep -q 'Saturation' || exit 6
     echo "$input" | grep -q 'pink_estimate' || exit 7
     summary=trial
@@ -112,7 +114,7 @@ echo '{"summary":"Lower vocal and pan left","edits":[{"index":0,"field":"volume_
             if fixture:
                 folder=root/"Library/Application Support/YodoMixAssist"
                 folder.mkdir(parents=True)
-                for name in ("assist.py", "meters.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json", "codex"):
+                for name in ("assist.py", "reaper-skill.md", "meters.py", "intent.json", "schema.json", "fx_learning.py", "fx_schema.json", "codex"):
                     copy(root/name,folder)
                 (folder/"venv").symlink_to(sys.prefix)
             guitar=dict(track,index=1,name="Guitar L",guid="B")
